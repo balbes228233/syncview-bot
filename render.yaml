@@ -8,4 +8,3 @@ services:
       - key: PORT
         value: 8080
     healthCheckPath: /
-    disk: null
