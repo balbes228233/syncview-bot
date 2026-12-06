@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: syncview-backend
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    envVars:
+      - key: PORT
+        value: 8080
+    healthCheckPath: /
+    disk: null
