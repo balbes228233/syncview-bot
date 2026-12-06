@@ -1,9 +1,0 @@
-# Python
-__pycache__/
-*.py[cod]
-*.db
-data/
-banners/
-avatar.png
-.env
-.DS_Store
