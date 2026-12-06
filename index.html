@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>SyncView — Смотрим вместе</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        :root {
+            --bg-primary: #1a1a2e; --bg-secondary: #16213e; --accent: #e94560;
+            --text-primary: #ffffff; --text-secondary: #a0a0a0; --success: #4caf50;
+            --border: #2d2d44; --input-bg: #0f3460;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, var(--bg-primary), var(--bg-secondary));
+            color: var(--text-primary); min-height: 100vh; overflow-x: hidden; display: flex; flex-direction: column;
+        }
+        .container { max-width: 100%; padding: 16px; padding-bottom: 80px; flex: 1; }
+        
+        /* Экран создания комнаты */
+        #createScreen { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; text-align: center; }
+        .logo { font-size: 64px; margin-bottom: 20px; animation: bounce 2s infinite; }
+        @keyframes bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+        .title { font-size: 28px; font-weight: 800; margin-bottom: 10px; background: linear-gradient(45deg, #ff00cc, #3333ff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .subtitle { color: var(--text-secondary); margin-bottom: 40px; font-size: 16px; }
+        
+        .input-group { width: 100%; max-width: 400px; margin-bottom: 20px; }
+        .link-input {
+            width: 100%; padding: 16px; border-radius: 12px; border: 2px solid var(--border);
+            background: var(--input-bg); color: white; font-size: 16px; outline: none; transition: 0.3s;
+        }
+        .link-input:focus { border-color: var(--accent); }
+        
+        .btn-create {
+            width: 100%; max-width: 400px; padding: 16px; border-radius: 12px; border: none;
+            background: var(--accent); color: white; font-size: 18px; font-weight: 700; cursor: pointer;
+            box-shadow: 0 4px 15px rgba(233, 69, 96, 0.4); transition: transform 0.2s;
+        }
+        .btn-create:active { transform: scale(0.98); }
+
+        /* Экран просмотра */
+        #watchScreen { display: none; flex-direction: column; height: 100%; }
+        .header { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+        .header-title { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+        .participants-count { background: var(--bg-secondary); padding: 6px 12px; border-radius: 20px; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+        .participant-dot { width: 8px; height: 8px; background: var(--success); border-radius: 50%; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+        
+        .video-container { position: relative; width: 100%; aspect-ratio: 16/9; background: #000; border-radius: 16px; overflow: hidden; margin-bottom: 20px; box-shadow: 0 8px 32px rgba(0,0,0,0.3); flex-shrink: 0; }
+        .video-wrapper { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+        iframe { width: 100%; height: 100%; border: none; }
+        
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+        .control-btn {
+            background: var(--bg-secondary); border: 2px solid var(--border); color: var(--text-primary);
+            padding: 16px; border-radius: 12px; font-size: 16px; font-weight: 600; cursor: pointer;
+            display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; transition: 0.2s;
+        }
+        .control-btn:active { transform: scale(0.98); }
+        .control-btn.primary { background: var(--accent); border-color: var(--accent); }
+        .control-btn.playing { background: var(--success); border-color: var(--success); }
+        
+        .status-bar { background: var(--bg-secondary); border-radius: 12px; padding: 16px; margin-bottom: 20px; border: 1px solid var(--border); }
+        .status-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .status-row:last-child { margin-bottom: 0; }
+        .status-label { color: var(--text-secondary); font-size: 14px; }
+        .status-value { font-weight: 600; font-size: 14px; }
+        .status-value.synced { color: var(--success); }
+        .connection-status { font-size: 12px; color: var(--text-secondary); margin-top: 8px; text-align: center; }
+        .connection-status.connected { color: var(--success); }
+        .connection-status.disconnected { color: #ff4444; }
+
+        .chat-section { background: var(--bg-secondary); border-radius: 12px; padding: 16px; border: 1px solid var(--border); margin-bottom: 20px; flex: 1; display: flex; flex-direction: column; min-height: 200px; }
+        .chat-header { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+        .chat-messages { flex: 1; overflow-y: auto; margin-bottom: 12px; padding-right: 4px; }
+        .chat-message { padding: 8px 12px; margin-bottom: 8px; background: var(--bg-primary); border-radius: 8px; font-size: 14px; }
+        .chat-message .author { font-weight: 600; color: var(--accent); margin-bottom: 4px; }
+        .chat-input-container { display: flex; gap: 8px; }
+        .chat-input { flex: 1; background: var(--bg-primary); border: 1px solid var(--border); color: var(--text-primary); padding: 12px; border-radius: 8px; font-size: 14px; }
+        .chat-send { background: var(--accent); border: none; color: white; padding: 12px 20px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+
+        .loading-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+        .spinner { width: 48px; height: 48px; border: 4px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 16px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .hidden { display: none !important; }
+        .toast { position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%); background: var(--bg-secondary); color: var(--text-primary); padding: 12px 24px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); z-index: 1001; opacity: 0; transition: opacity 0.3s; max-width: 90%; text-align: center; }
+        .toast.show { opacity: 1; }
+    </style>
+</head>
+<body>
+    <!-- Экран загрузки -->
+    <div class="loading-overlay" id="loadingScreen">
+        <div class="loading-content">
+            <div class="spinner"></div>
+            <div>Загрузка...</div>
+        </div>
+    </div>
+
+    <!-- Уведомления -->
+    <div class="toast" id="toast"></div>
+
+    <!-- ЭКРАН 1: Создание комнаты -->
+    <div id="createScreen" class="container">
+        <div class="logo">🎬</div>
+        <div class="title">SyncView</div>
+        <div class="subtitle">Смотри видео с друзьями синхронно</div>
+        
+        <div class="input-group">
+            <input type="text" id="videoLinkInput" class="link-input" placeholder="Вставь ссылку на видео (VK, YouTube, Rutube)...">
+        </div>
+        
+        <button class="btn-create" id="createRoomBtn">Создать комнату и начать</button>
+        
+        <div style="margin-top: 30px; font-size: 12px; color: var(--text-secondary);">
+            Или зайди по ссылке приглашения от друга
+        </div>
+    </div>
+
+    <!-- ЭКРАН 2: Просмотр -->
+    <div id="watchScreen" class="container">
+        <div class="header">
+            <div class="header-title"><div style="width:24px;height:24px;background:var(--accent);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:14px">🎬</div> SyncView</div>
+            <div class="participants-count"><span class="participant-dot"></span><span id="participantCount">1</span></div>
+        </div>
+
+        <div class="video-container">
+            <div class="video-wrapper" id="videoWrapper">
+                <div style="color:var(--text-secondary)">Загрузка плеера...</div>
+            </div>
+        </div>
+
+        <div class="controls">
+            <button class="control-btn primary" id="playPauseBtn">
+                <span id="playPauseIcon">▶️</span><span id="playPauseText">Play</span>
+            </button>
+            <button class="control-btn" id="inviteBtn">📩 Пригласить друга</button>
+        </div>
+
+        <div class="status-bar">
+            <div class="status-row"><span class="status-label">Статус</span><span class="status-value" id="playStatus">На паузе</span></div>
+            <div class="status-row"><span class="status-label">Позиция</span><span class="status-value" id="videoPosition">0:00</span></div>
+            <div class="status-row"><span class="status-label">Синхронизация</span><span class="status-value synced" id="syncStatus">✓ Активна</span></div>
+            <div class="connection-status" id="connectionStatus">Подключение...</div>
+        </div>
+
+        <div class="chat-section">
+            <div class="chat-header">💬 Чат</div>
+            <div class="chat-messages" id="chatMessages"></div>
+            <div class="chat-input-container">
+                <input type="text" class="chat-input" id="chatInput" placeholder="Сообщение...">
+                <button class="chat-send" id="chatSendBtn"></button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+        tg.ready();
+
+        // Получаем параметры из URL (если пришли по ссылке)
+        const urlParams = new URLSearchParams(window.location.search);
+        let roomId = urlParams.get('room');
+        let videoUrl = urlParams.get('video');
+        let platform = urlParams.get('platform');
+        
+        const userName = tg.initDataUnsafe?.user?.first_name || 'User' + Math.floor(Math.random()*1000);
+        const userId = tg.initDataUnsafe?.user?.id || Date.now();
+
+        // Адрес сервера (ВАЖНО: должен совпадать с твоим Render URL)
+        const WS_SERVER_URL = 'wss://syncview-bot.onrender.com';
+
+        let ws = null;
+        let isPlaying = false;
+        let currentTime = 0;
+        let participants = [];
+        let myRoomId = null;
+        let myVideoUrl = '';
+        let myPlatform = '';
+
+        // Элементы UI
+        const createScreen = document.getElementById('createScreen');
+        const watchScreen = document.getElementById('watchScreen');
+        const loadingScreen = document.getElementById('loadingScreen');
+        const videoLinkInput = document.getElementById('videoLinkInput');
+        const createRoomBtn = document.getElementById('createRoomBtn');
+        const videoWrapper = document.getElementById('videoWrapper');
+        const playPauseBtn = document.getElementById('playPauseBtn');
+        const playPauseIcon = document.getElementById('playPauseIcon');
+        const playPauseText = document.getElementById('playPauseText');
+        const inviteBtn = document.getElementById('inviteBtn');
+        const toast = document.getElementById('toast');
+
+        // --- ЛОГИКА СОЗДАНИЯ КОМНАТЫ ---
+        createRoomBtn.addEventListener('click', () => {
+            const inputUrl = videoLinkInput.value.trim();
+            if (!inputUrl) {
+                showToast('⚠️ Вставь ссылку на видео!');
+                return;
+            }
+
+            // Простой парсинг для определения платформы
+            let plat = 'other';
+            if (inputUrl.includes('vk.com')) plat = 'vk';
+            else if (inputUrl.includes('youtube.com') || inputUrl.includes('youtu.be')) plat = 'youtube';
+            else if (inputUrl.includes('rutube.ru')) plat = 'rutube';
+            else if (inputUrl.match(/\.(mp4|mkv|avi)$/i)) plat = 'direct';
+
+            // Генерируем временный ID комнаты (клиентский)
+            // В реальном приложении это должно идти через API бота, но для простоты используем timestamp
+            myRoomId = 'room_' + Date.now();
+            myVideoUrl = inputUrl;
+            myPlatform = plat;
+
+            startRoom(myRoomId, myVideoUrl, myPlatform);
+        });
+
+        function startRoom(rid, vurl, plat) {
+            loadingScreen.classList.remove('hidden');
+            
+            // Имитация задержки создания
+            setTimeout(() => {
+                roomId = rid;
+                videoUrl = vurl;
+                platform = plat;
+                
+                createScreen.classList.add('hidden');
+                watchScreen.style.display = 'flex';
+                loadingScreen.classList.add('hidden');
+                
+                loadVideo(videoUrl, platform);
+                connectWebSocket();
+                showToast('✅ Комната создана!');
+            }, 800);
+        }
+
+        // --- ЛОГИКА ПОДКЛЮЧЕНИЯ (ЕСЛИ ПРИШЛИ ПО ССЫЛКЕ) ---
+        if (roomId && videoUrl && platform) {
+            startRoom(roomId, videoUrl, platform);
+        } else {
+            loadingScreen.classList.add('hidden');
+        }
+
+        // --- WEBSOCKET ---
+        function connectWebSocket() {
+            const connStatus = document.getElementById('connectionStatus');
+            connStatus.textContent = 'Подключение...';
+            connStatus.className = 'connection-status';
+
+            try {
+                ws = new WebSocket(WS_SERVER_URL);
+
+                ws.onopen = () => {
+                    connStatus.textContent = '✓ Подключено';
+                    connStatus.className = 'connection-status connected';
+                    
+                    ws.send(JSON.stringify({
+                        type: 'join',
+                        room_id: roomId,
+                        name: userName,
+                        video_url: videoUrl,
+                        platform: platform
+                    }));
+                };
+
+                ws.onmessage = (event) => {
+                    const data = JSON.parse(event.data);
+                    handleServerMessage(data);
+                };
+
+                ws.onclose = () => {
+                    connStatus.textContent = '✗ Отключено';
+                    connStatus.className = 'connection-status disconnected';
+                    setTimeout(connectWebSocket, 3000);
+                };
+                
+                ws.onerror = () => {
+                    connStatus.textContent = 'Ошибка соединения';
+                };
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        function handleServerMessage(data) {
+            switch(data.type) {
+                case 'init':
+                    isPlaying = data.state.is_playing;
+                    currentTime = data.state.current_time;
+                    updateUI();
+                    showToast(`Комната загружена! Участников: ${data.participants}`);
+                    break;
+                case 'state_updated':
+                    if (data.state.is_playing !== isPlaying) {
+                        isPlaying = data.state.is_playing;
+                        updatePlayButton();
+                        document.getElementById('playStatus').textContent = isPlaying ? 'Играет' : 'На паузе';
+                        showToast(`${data.updated_by} ${isPlaying ? 'запустил' : 'поставил на паузу'}`);
+                    }
+                    if (Math.abs(data.state.current_time - currentTime) > 2) {
+                        currentTime = data.state.current_time;
+                        document.getElementById('videoPosition').textContent = formatTime(currentTime);
+                    }
+                    break;
+                case 'user_joined':
+                    addParticipant(data.name);
+                    showToast(`${data.name} присоединился!`);
+                    break;
+                case 'user_left':
+                    removeParticipant(data.name);
+                    break;
+                case 'new_message':
+                    addMessage(data.message, data.author);
+                    break;
+            }
+        }
+
+        // --- УПРАВЛЕНИЕ ---
+        function sendStateUpdate() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            ws.send(JSON.stringify({
+                type: 'update_state',
+                state: { is_playing: isPlaying, current_time: currentTime },
+                name: userName
+            }));
+        }
+
+        playPauseBtn.addEventListener('click', () => {
+            isPlaying = !isPlaying;
+            updatePlayButton();
+            document.getElementById('playStatus').textContent = isPlaying ? 'Играет' : 'На паузе';
+            sendStateUpdate();
+            showToast(isPlaying ? '▶️ Play' : '️ Pause');
+        });
+
+        function updatePlayButton() {
+            if (isPlaying) {
+                playPauseIcon.textContent = '⏸️';
+                playPauseText.textContent = 'Pause';
+                playPauseBtn.classList.add('playing');
+            } else {
+                playPauseIcon.textContent = '▶️';
+                playPauseText.textContent = 'Play';
+                playPauseBtn.classList.remove('playing');
+            }
+        }
+
+        function updateUI() {
+            updatePlayButton();
+            document.getElementById('videoPosition').textContent = formatTime(currentTime);
+        }
+
+        // --- ПРИГЛАШЕНИЕ ---
+        inviteBtn.addEventListener('click', () => {
+            // Формируем ссылку для друга (используем Telegram Share или просто копируем)
+            // Так как мы внутри WebApp, лучше всего использовать нативную кнопку Telegram
+            const shareUrl = `https://t.me/share/url?url=https://t.me/${tg.initDataUnsafe?.user?.username || ''}?start=room_${roomId}&text=Присоединяйся к просмотру!`;
+            
+            // Или просто копируем ссылку в буфер (эмуляция)
+            const inviteLink = `https://t.me/MySyncViewBot?start=room_${roomId}`; // Замени MySyncViewBot на юзернейм своего бота
+            
+            tg.openTelegramLink(inviteLink); 
+            // Примечание: tg.openTelegramLink откроет диалог с ботом, где пользователь получит кнопку входа.
+            // Для идеального опыта нужно настроить бота на выдачу кнопки при старте с этим аргументом.
+            showToast('Открываем чат с ботом для приглашения...');
+        });
+
+        // --- ВИДЕО ПЛЕЕР ---
+        function loadVideo(url, plat) {
+            let embedHtml = '';
+            if (plat === 'vk') {
+                const match = url.match(/video(-?\d+_\d+)/);
+                if (match) {
+                    const parts = match[1].split('_');
+                    embedHtml = `<iframe src="https://vk.com/video_ext.php?oid=${parts[0]}&id=${parts[1]}" allowfullscreen></iframe>`;
+                }
+            } else if (plat === 'youtube') {
+                const videoId = url.match(/[?&]v=([^&]+)/)?.[1] || url.split('/').pop();
+                embedHtml = `<iframe src="https://www.youtube.com/embed/${videoId}" allowfullscreen></iframe>`;
+            } else if (plat === 'rutube') {
+                const videoId = url.match(/video\/([a-zA-Z0-9]+)/)?.[1];
+                if (videoId) embedHtml = `<iframe src="https://rutube.ru/play/embed/${videoId}" allowfullscreen></iframe>`;
+            } else {
+                embedHtml = `<video controls src="${url}" style="width:100%;height:100%"></video>`;
+            }
+            if (embedHtml) videoWrapper.innerHTML = embedHtml;
+        }
+
+        // --- ЧАТ ---
+        const chatInput = document.getElementById('chatInput');
+        const chatSendBtn = document.getElementById('chatSendBtn');
+        const chatMessages = document.getElementById('chatMessages');
+
+        function sendMessage() {
+            const text = chatInput.value.trim();
+            if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+            ws.send(JSON.stringify({
+                type: 'chat_message',
+                message: { text: text, time: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) },
+                name: userName
+            }));
+            chatInput.value = '';
+        }
+        chatSendBtn.addEventListener('click', sendMessage);
+        chatInput.addEventListener('keypress', (e) => { if(e.key === 'Enter') sendMessage(); });
+
+        function addMessage(msg, author) {
+            const div = document.createElement('div');
+            div.className = 'chat-message';
+            div.innerHTML = `<div class="author">${author}</div><div>${msg.text}</div>`;
+            chatMessages.appendChild(div);
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        // --- ОБЩЕЕ ---
+        function addParticipant(name) {
+            if (participants.find(p => p === name)) return;
+            participants.push(name);
+            document.getElementById('participantCount').textContent = participants.length;
+        }
+        function removeParticipant(name) {
+            participants = participants.filter(p => p !== name);
+            document.getElementById('participantCount').textContent = participants.length;
+        }
+        function formatTime(seconds) {
+            const mins = Math.floor(seconds / 60);
+            const secs = Math.floor(seconds % 60);
+            return `${mins}:${secs.toString().padStart(2, '0')}`;
+        }
+        function showToast(msg) {
+            toast.textContent = msg;
+            toast.classList.add('show');
+            setTimeout(() => toast.classList.remove('show'), 3000);
+        }
+
+        // Таймер времени (локальный, для плавности)
+        setInterval(() => {
+            if (isPlaying) {
+                currentTime += 1;
+                document.getElementById('videoPosition').textContent = formatTime(currentTime);
+            }
+        }, 1000);
+    </script>
+</body>
+</html>
