@@ -1,207 +1,533 @@
 #!/usr/bin/env python3
-"""
-SyncView Bot — Final Version with Beautiful Menu
-Полная проверка, миграция БД, красивое меню, надежная работа.
-"""
+"""SyncView bot: creates persistent video rooms and serves Web App/invite links."""
 
-import os
-import sqlite3
-import re
+import base64
+import binascii
+import html
+import json
 import logging
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
+import os
+import re
+import sqlite3
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
-# --- НАСТРОЙКИ ---
-BOT_TOKEN = '9141386296:AAH6C-dpJJdfSJPh-qV95Xyb2yUs29pnjJg'
-WORK_DIR = os.getcwd()
-DB_PATH = os.path.join(WORK_DIR, 'data', 'bot.db')
-MINI_APP_URL = 'https://thunderous-raindrop-0f8d42.netlify.app'
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, Update, WebAppInfo
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-# Логирование
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', handlers=[logging.FileHandler('bot.log'), logging.StreamHandler()])
-logger = logging.getLogger(__name__)
+# Keep this token in place as requested. It is also possible to supply BOT_TOKEN in hosting.
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9141386296:AAEGhnn0ZYNyyv1gIWrysFgb9Rjrs5Ib7e4")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.getenv("DB_PATH", os.path.join(BASE_DIR, "data", "bot.db"))
+MINI_APP_URL = "https://stellular-pie-eed458.netlify.app"
+BOT_USERNAME = os.getenv("BOT_USERNAME", "SyncViewBot")
+MAX_ROOMS_PER_USER = 5
 
-# --- БАЗА ДАННЫХ ---
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("syncview.bot")
+
+
+def connect_db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
 def init_db():
-    try:
-        os.makedirs(os.path.join(WORK_DIR, 'data'), exist_ok=True)
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute('''CREATE TABLE IF NOT EXISTS rooms (id INTEGER PRIMARY KEY AUTOINCREMENT, creator_id INTEGER, video_url TEXT NOT NULL, platform TEXT NOT NULL, start_time INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
-        c.execute('''CREATE TABLE IF NOT EXISTS room_members (room_id INTEGER, user_id INTEGER, joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (room_id, user_id))''')
-        try:
-            c.execute("ALTER TABLE rooms ADD COLUMN start_time INTEGER DEFAULT 0")
-            conn.commit()
-            logger.info("✅ Миграция БД: добавлена start_time")
-        except sqlite3.OperationalError as e:
-            if "duplicate column" not in str(e): raise
+    with connect_db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS rooms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            creator_id INTEGER NOT NULL,
+            video_url TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            start_time INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            room_key TEXT UNIQUE
+        )""")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(rooms)")}
+        if "start_time" not in columns:
+            conn.execute("ALTER TABLE rooms ADD COLUMN start_time INTEGER NOT NULL DEFAULT 0")
+        if "room_key" not in columns:
+            conn.execute("ALTER TABLE rooms ADD COLUMN room_key TEXT UNIQUE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS room_members (
+            room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL,
+            joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(room_id, user_id)
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_rooms_creator ON rooms(creator_id, id DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_rooms_key ON rooms(room_key)")
         conn.commit()
-        conn.close()
-        logger.info("✅ База данных готова.")
-    except Exception as e:
-        logger.error(f"❌ Ошибка БД: {e}", exc_info=True)
-        raise
+    logger.info("Database ready: %s", DB_PATH)
 
-def create_room(user_id, url, platform, start_time=0):
-    conn = None
-    try:
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute('INSERT INTO rooms (creator_id, video_url, platform, start_time) VALUES (?, ?, ?, ?)', (user_id, url, platform, start_time))
-        room_id = c.lastrowid
-        c.execute('INSERT INTO room_members (room_id, user_id) VALUES (?, ?)', (room_id, user_id))
+
+def create_room(user_id, video_url, platform, start_time=0, room_key=None):
+    with connect_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "INSERT INTO rooms(creator_id,video_url,platform,start_time,room_key) VALUES(?,?,?,?,?)",
+            (user_id, video_url, platform, max(0, int(start_time)), room_key),
+        )
+        room_id = cur.lastrowid
+        conn.execute("INSERT OR IGNORE INTO room_members(room_id,user_id) VALUES(?,?)", (room_id, user_id))
+        room_ids = [row[0] for row in conn.execute(
+            "SELECT id FROM rooms WHERE creator_id=? ORDER BY id DESC", (user_id,)
+        )]
+        for old_room_id in room_ids[MAX_ROOMS_PER_USER:]:
+            conn.execute("DELETE FROM room_members WHERE room_id=?", (old_room_id,))
+            conn.execute("DELETE FROM rooms WHERE id=? AND creator_id=?", (old_room_id, user_id))
         conn.commit()
-        logger.info(f"✅ Комната {room_id} создана")
         return room_id
-    except Exception as e:
-        logger.error(f"❌ Ошибка создания комнаты: {e}")
-        return None
-    finally:
-        if conn: conn.close()
 
-def get_room_data(room_id):
-    conn = None
-    try:
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute('SELECT video_url, platform, start_time FROM rooms WHERE id = ?', (room_id,))
-        row = c.fetchone()
-        return {'url': row[0], 'platform': row[1], 'start_time': row[2]} if row else None
-    except Exception as e:
-        logger.error(f"Ошибка получения комнаты: {e}")
-        return None
-    finally:
-        if conn: conn.close()
 
-def add_member(room_id, user_id):
-    conn = None
-    try:
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute('INSERT OR IGNORE INTO room_members (room_id, user_id) VALUES (?, ?)', (room_id, user_id))
+def get_room(room_id):
+    with connect_db() as conn:
+        row = conn.execute(
+            "SELECT id,creator_id,video_url,platform,start_time,created_at,room_key FROM rooms WHERE id=?", (room_id,)
+        ).fetchone()
+    if not row:
+        return None
+    return {"id": row[0], "creator_id": row[1], "url": row[2], "platform": row[3], "start_time": row[4] or 0, "created_at": row[5], "room_key": row[6]}
+
+
+def get_room_by_key(room_key):
+    with connect_db() as conn:
+        row = conn.execute(
+            "SELECT id,creator_id,video_url,platform,start_time,created_at FROM rooms WHERE room_key=?", (room_key,)
+        ).fetchone()
+    if not row:
+        return None
+    return {"id": row[0], "creator_id": row[1], "url": row[2], "platform": row[3], "start_time": row[4] or 0, "created_at": row[5]}
+
+
+def join_room(room_id, user_id):
+    with connect_db() as conn:
+        if not conn.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
+            return False
+        conn.execute("INSERT OR IGNORE INTO room_members(room_id,user_id) VALUES(?,?)", (room_id, user_id))
         conn.commit()
         return True
-    except: return False
-    finally:
-        if conn: conn.close()
 
-# --- ПАРСИНГ ССЫЛОК ---
-def parse_time_to_seconds(time_str):
-    if not time_str: return 0
+
+def list_user_rooms(user_id, limit=MAX_ROOMS_PER_USER):
+    with connect_db() as conn:
+        return conn.execute(
+            "SELECT id,platform,created_at,room_key FROM rooms WHERE creator_id=? ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+
+
+def delete_room(room_id, user_id):
+    with connect_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        owner = conn.execute("SELECT creator_id FROM rooms WHERE id=?", (room_id,)).fetchone()
+        if not owner or owner[0] != user_id:
+            return False
+        conn.execute("DELETE FROM room_members WHERE room_id=?", (room_id,))
+        result = conn.execute("DELETE FROM rooms WHERE id=? AND creator_id=?", (room_id, user_id))
+        conn.commit()
+        return result.rowcount == 1
+
+
+def parse_time_seconds(raw):
+    raw = raw.strip().lower()
+    if not raw:
+        return 0
+    if raw.isdigit():
+        return int(raw)
+    if re.fullmatch(r"\d+(?::\d{1,2}){1,2}", raw):
+        parts = [int(x) for x in raw.split(":")]
+        if len(parts) > 1 and any(x >= 60 for x in parts[1:]):
+            raise ValueError("Некорректный таймкод")
+        total = 0
+        for x in parts:
+            total = total * 60 + x
+        return total
+    if not re.fullmatch(r"\d+(?:h\d+m?(?:\d+s?)?|m\d+s?|s)", raw):
+        raise ValueError("Таймкод должен быть вида 90, 1m30s, 1h2m3s или 1:30")
     total = 0
-    h, m, s = re.search(r'(\d+)h', time_str), re.search(r'(\d+)m', time_str), re.search(r'(\d+)s', time_str)
-    if h: total += int(h.group(1)) * 3600
-    if m: total += int(m.group(1)) * 60
-    if s: total += int(s.group(1))
-    if total == 0 and time_str.isdigit(): total = int(time_str)
-    if total == 0 and ':' in time_str:
-        parts = time_str.split(':')
-        total = int(parts[0])*3600 + int(parts[1])*60 + (int(parts[2]) if len(parts)>2 else 0)
+    for value, unit in re.findall(r"(\d+)(h|m|s)", raw):
+        total += int(value) * {"h": 3600, "m": 60, "s": 1}[unit]
     return total
 
-def parse_video_link(text):
-    text = text.strip()
-    start_time = 0
-    m = re.search(r'[?&](?:t|start|time)=([^&]+)', text)
-    if m:
-        start_time = parse_time_to_seconds(m.group(1))
-        text = re.sub(r'[?&](?:t|start|time)=[^&]+', '', text).rstrip('?')
-    
-    if 'vk.com' in text or 'vkvideo.ru' in text:
-        m = re.search(r'video(-?\d+_\d+)', text)
-        if m: return 'vk', f'https://vk.com/video{m.group(1)}', start_time
-    if 'youtube.com' in text or 'youtu.be' in text:
-        m = re.search(r'[?&]v=([a-zA-Z0-9_-]+)', text) or re.search(r'youtu\.be/([a-zA-Z0-9_-]+)', text)
-        if m: return 'youtube', f'https://www.youtube.com/watch?v={m.group(1)}', start_time
-    if 'rutube.ru' in text:
-        m = re.search(r'video/([a-zA-Z0-9]+)', text)
-        if m: return 'rutube', f'https://rutube.ru/video/{m.group(1)}/', start_time
-    if re.search(r'\.(mp4|mkv|avi|mov|webm)(\?|$)', text, re.I): return 'direct', text, start_time
-    return None, None, 0
 
-# --- ОБРАБОТЧИКИ ---
+def parse_video_link(text):
+    """Return (canonical_url, platform, start_time) or raise ValueError."""
+    candidate = next(
+        (part.strip("<>[](){}.,!?\"'") for part in text.split() if "http://" in part or "https://" in part),
+        None,
+    )
+    if not candidate:
+        raise ValueError("В сообщении нет http/https ссылки")
+    parts = urlsplit(candidate)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("Некорректная ссылка")
+    host = parts.hostname.lower().removeprefix("www.")
+    query = parse_qs(parts.query)
+    raw_time = (query.get("t") or query.get("start") or query.get("time") or [None])[0]
+    if raw_time is None and parts.fragment:
+        raw_time = re.sub(r"^(?:t=|start=)", "", parts.fragment)
+    start = parse_time_seconds(raw_time) if raw_time else 0
+    query.pop("t", None)
+    query.pop("start", None)
+    query.pop("time", None)
+    query.pop("si", None)
+    query.pop("feature", None)
+
+    if host in {"youtu.be", "youtube.com", "m.youtube.com", "music.youtube.com"}:
+        video_id = parts.path.strip("/").split("/")[-1] if host == "youtu.be" else (query.get("v") or [None])[0]
+        if not video_id and parts.path.startswith(("/shorts/", "/embed/", "/live/")):
+            video_id = parts.path.split("/")[2]
+        if not video_id or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+            raise ValueError("Не удалось определить ID YouTube-видео")
+        return f"https://www.youtube.com/watch?v={video_id}", "youtube", start
+
+    if host in {"vk.com", "m.vk.com", "vkvideo.ru", "m.vkvideo.ru"}:
+        match = re.search(r"(?:video|clip)(-?\d+_\d+)", parts.path + ("?" + parts.query if parts.query else ""))
+        if not match:
+            raise ValueError("Не удалось определить ID видео VK")
+        return f"https://vk.com/video{match.group(1)}", "vk", start
+
+    if host in {"rutube.ru", "rutube.com"}:
+        match = re.search(r"/(?:video|play/embed)/([a-fA-F0-9-]{8,})", parts.path)
+        if not match:
+            raise ValueError("Не удалось определить ID видео Rutube")
+        return f"https://rutube.ru/video/{match.group(1)}/", "rutube", start
+
+    if not re.search(r"\.(mp4|m4v|webm|mov)$", parts.path, re.I):
+        raise ValueError("Поддерживаются VK, YouTube, Rutube и прямые MP4/M4V/WEBM/MOV ссылки")
+    clean_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), ""))
+    return clean_url, "direct", start
+
+
+def decode_room_payload(payload):
+    """Decode a Telegram room_new_ start parameter back to its video URL."""
+    if not isinstance(payload, str) or not payload.startswith("room_new_") or len(payload) > 64:
+        raise ValueError("Некорректная ссылка создания комнаты")
+    encoded = payload[len("room_new_"):]
+    if not encoded or not re.fullmatch(r"[A-Za-z0-9_-]+", encoded):
+        raise ValueError("Некорректная ссылка создания комнаты")
+    try:
+        raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+        if not raw or len(raw) > 2048:
+            raise ValueError("Некорректная ссылка создания комнаты")
+        return raw.decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError) as exc:
+        raise ValueError("Некорректная ссылка создания комнаты") from exc
+
+
+def app_url(room):
+    room_key = room.get("room_key") or f"room_{room['id']}"
+    return MINI_APP_URL + "?" + urlencode({
+        "room": room_key, "video": room["url"], "platform": room["platform"], "start": room["start_time"]
+    })
+
+
+def room_keyboard(room):
+    return InlineKeyboardMarkup([[InlineKeyboardButton("▶ Открыть комнату", web_app=WebAppInfo(url=app_url(room)))]])
+
+
+MINI_APP_ROOM_PREFIX = "roomid_"
+MINI_APP_ROOM_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def miniapp_invite_payload(room_key):
+    """Build a Telegram start payload for a Mini App room key.
+
+    Mini App rooms use a client-generated key such as ``room_mxerauqd_yo31``.
+    Telegram allows at most 64 characters of [A-Za-z0-9_-], so the key is
+    stripped of its own ``room_`` prefix and tagged once with ``roomid_``.
+    """
+    key = str(room_key or "").strip()
+    if key.startswith(MINI_APP_ROOM_PREFIX):
+        key = key[len(MINI_APP_ROOM_PREFIX):]
+    if key.startswith("room_"):
+        key = key[len("room_"):]
+    if not MINI_APP_ROOM_RE.fullmatch(key):
+        raise ValueError("Некорректный ключ комнаты")
+    return f"{MINI_APP_ROOM_PREFIX}{key}"
+
+
+def miniapp_invite_link(room_key):
+    return f"https://t.me/{BOT_USERNAME}?start={miniapp_invite_payload(room_key)}"
+
+
+def miniapp_room_url(room_key, video_url=None, platform=None, start_time=0):
+    key = str(room_key or "").strip()
+    if key.startswith("room_"):
+        key = key[len("room_"):]
+    params = {"room": key}
+    if video_url:
+        params["video"] = video_url
+    if platform:
+        params["platform"] = platform
+    if start_time:
+        params["start"] = str(start_time)
+    return MINI_APP_URL + "?" + urlencode(params)
+
+
+def main_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎬 Создать просмотр", callback_data="menu:create")],
+        [InlineKeyboardButton("📂 Мои комнаты", callback_data="menu:rooms")],
+        [InlineKeyboardButton("❔ Помощь", callback_data="menu:help")],
+    ])
+
+
+async def show_user_rooms(message, user_id):
+    rows = list(reversed(list_user_rooms(user_id)))
+    if not rows:
+        await message.reply_text("Комнат пока нет. Нажмите «Создать просмотр».", reply_markup=main_keyboard())
+        return
+    buttons = []
+    for position, (room_id, platform, _, room_key) in enumerate(rows, 1):
+        buttons.append([
+            InlineKeyboardButton(f"{position}. #{room_id} · {platform.upper()}", callback_data=f"room:view:{room_id}"),
+            InlineKeyboardButton("🗑", callback_data=f"room:delete:{room_id}"),
+        ])
+    await message.reply_text(
+        "Ваши комнаты (до 5). Нажмите на комнату для просмотра или 🗑 для удаления. "
+        "При создании шестой самая старая удаляется автоматически.",
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+
+
+async def show_room_details(message, user_id, room_id):
+    room = get_room(room_id)
+    if not room or room["creator_id"] != user_id:
+        await message.reply_text("Комната не найдена или у вас нет доступа к её настройкам.")
+        return
+    room_key = room.get("room_key") or f"room_{room_id}"
+    invite = f"https://t.me/{BOT_USERNAME}?start={miniapp_invite_payload(room_key)}"
+    share = f"https://t.me/share/url?{urlencode({'url': invite, 'text': 'Заходи смотреть видео вместе!'})}"
+    timing = f"{room['start_time'] // 60}:{room['start_time'] % 60:02d}" if room["start_time"] else "с начала"
+    display_url = room["url"] if len(room["url"]) <= 900 else room["url"][:900] + "…"
+    buttons = [
+        [InlineKeyboardButton("▶ Открыть комнату", web_app=WebAppInfo(url=miniapp_room_url(room_key, room["url"], room["platform"], room["start_time"])))],
+        [InlineKeyboardButton("✉ Пригласить друга", url=share)],
+        [InlineKeyboardButton("🗑 Удалить комнату", callback_data=f"room:delete:{room_id}")],
+        [InlineKeyboardButton("⬅ К списку комнат", callback_data="room:list")],
+    ]
+    await message.reply_text(
+        f"Комната #{room_id}\nПлатформа: {room['platform'].upper()}\n"
+        f"Старт: {timing}\nСоздана: {room['created_at']}\nВидео: {display_url}",
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+
+
+async def rooms_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await show_user_rooms(update.effective_message, update.effective_user.id)
+
+
+async def create_and_reply(update, context, raw_url, source="bot"):
+    message = update.effective_message
+    user = update.effective_user
+    url, platform, start_time = parse_video_link(raw_url)
+    room_key = f"room_{binascii.hexlify(os.urandom(8)).decode()[:16]}"
+    room_id = create_room(user.id, url, platform, start_time, room_key)
+    room = get_room(room_id)
+    logger.info("Room created: id=%s creator=%s platform=%s key=%s", room_id, user.id, platform, room_key)
+    invite = f"https://t.me/{BOT_USERNAME}?start={miniapp_invite_payload(room_key)}"
+    buttons = [
+        [InlineKeyboardButton("▶ Открыть комнату", web_app=WebAppInfo(url=miniapp_room_url(room_key, url, platform, start_time))), InlineKeyboardButton("▶ Запустить сейчас", callback_data=f"play_now:{room_id}")],
+        [InlineKeyboardButton("✉ Пригласить друга", url=f"https://t.me/share/url?{urlencode({'url': invite, 'text': 'Заходи смотреть видео вместе!'})}")],
+    ]
+    timing = f" · старт {start_time // 60}:{start_time % 60:02d}" if start_time else ""
+    suffix = " из Mini App" if source == "miniapp" else ""
+    await message.reply_text(
+        f"Комната **#{room_id}** создана{suffix}\nПлатформа: {platform.upper()}{timing}\nОткройте комнату и поделитесь приглашением.",
+        reply_markup=InlineKeyboardMarkup(buttons),
+        parse_mode="Markdown",
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    logger.info(f"Start от {user.id}")
-    
-    # Deep link
-    if context.args and len(context.args) > 0 and context.args[0].startswith('room_'):
+    argument = context.args[0] if context.args else ""
+    if argument.startswith("room_new_"):
         try:
-            room_id = int(context.args[0].split('_')[1])
-            data = get_room_data(room_id)
-            if data:
-                add_member(room_id, user.id)
-                url = f"{MINI_APP_URL}?room={room_id}&video={data['url']}&platform={data['platform']}&start={data['start_time']}"
-                kb = [[InlineKeyboardButton("🎬 ВОЙТИ В КОМНАТУ", web_app=WebAppInfo(url=url))]]
-                await update.message.reply_text(f"🚪 *Комната #{room_id}*\n🎥 {data['platform'].upper()}\nНажми кнопку.", reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
-                return
-        except Exception as e: logger.error(f"Deep link error: {e}")
-    
-    await show_main_menu(update)
+            raw_url = decode_room_payload(argument)
+            await create_and_reply(update, context, raw_url, source="miniapp")
+        except ValueError as exc:
+            await update.effective_message.reply_text(f"Не удалось создать комнату: {html.escape(str(exc))}")
+        except Exception:
+            logger.exception("Mini App deep-link room creation failed")
+            await update.effective_message.reply_text("Ошибка создания комнаты. Отправьте ссылку на видео обычным сообщением.")
+        return
+    if argument == "create":
+        await update.effective_message.reply_text(
+            "Вставьте ссылку на VK, YouTube, Rutube или прямой видеофайл ответным сообщением."
+        )
+        return
+    if argument.startswith(MINI_APP_ROOM_PREFIX):
+        key = argument[len(MINI_APP_ROOM_PREFIX):]
+        if not MINI_APP_ROOM_RE.fullmatch(key):
+            await update.effective_message.reply_text("Не удалось открыть приглашение. Попросите новую ссылку.")
+            return
+        room_data = get_room_by_key(key)
+        if room_data:
+            await update.effective_message.reply_text(
+                f"Вы приглашены в комнату. Нажмите кнопку ниже, чтобы войти.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("▶ Войти в комнату", web_app=WebAppInfo(url=miniapp_room_url(key, room_data["url"], room_data["platform"], room_data["start_time"])))
+                ]]),
+            )
+        else:
+            await update.effective_message.reply_text(
+                f"Вы приглашены в комнату. Нажмите кнопку ниже, чтобы войти.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("▶ Войти в комнату", web_app=WebAppInfo(url=miniapp_room_url(key)))
+                ]]),
+            )
+        return
+    if argument.startswith("room_") and argument[5:].isdigit():
+        try:
+            room_id = int(argument[5:])
+            room = get_room(room_id)
+            if room and join_room(room_id, user.id):
+                await update.effective_message.reply_text(
+                    f"Вы приглашены в комнату **#{room_id}**. Нажмите, чтобы войти.",
+                    reply_markup=room_keyboard(room), parse_mode="Markdown",
+                )
+            else:
+                await update.effective_message.reply_text("Комната не найдена. Попросите новую ссылку.")
+            return
+        except (ValueError, sqlite3.Error):
+            logger.exception("Bad invite payload")
+            await update.effective_message.reply_text("Не удалось открыть приглашение. Проверьте ссылку.")
+            return
+    await update.effective_message.reply_text(
+        f"Привет, {html.escape(user.first_name or 'друг')}!\n\n"
+        "Смотри видео вместе с друзьями. Создай комнату кнопкой ниже или просто отправь ссылку на видео.",
+        reply_markup=main_keyboard(),
+    )
 
-async def show_main_menu(update: Update):
-    user = update.effective_user
-    kb = [
-        [InlineKeyboardButton("🎬 Создать комнату", callback_data="create_cmd")],
-        [InlineKeyboardButton(" Мои комнаты", callback_data="rooms_cmd")],
-        [InlineKeyboardButton("️ Помощь", callback_data="help_cmd"), InlineKeyboardButton("⚙️ Настройки", callback_data="settings_cmd")]
-    ]
-    text = f" *Привет, {user.first_name}!*\n\nЯ *SyncView* — смотрим видео синхронно.\n\n✨ *Возможности:*\n• Создавай комнаты\n• Смотри с друзьями\n• Чат внутри\n\n👇 *Что делаем?*"
-    await update.effective_message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
-async def create_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.callback_query.answer()
-    await update.effective_message.reply_text("🎬 *Отправь ссылку на видео:*\nVK, YouTube, Rutube, .mp4\n Можно со временем: `?t=1m30s`", parse_mode='Markdown')
+async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    if data.startswith("play_now:"):
+        room_id = int(data.split(":")[1])
+        room = get_room(room_id)
+        if not room or room["creator_id"] != query.from_user.id:
+            await query.message.reply_text("Комната не найдена или вы не её владелец.")
+            return
+        await query.message.reply_text(
+            f"Видео **#{room_id}** ({room['platform'].upper()}) готово к запуску!\nНажмите кнопку ниже, чтобы открыть комнату и начать просмотр.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("▶ Открыть комнату", web_app=WebAppInfo(url=app_url(room)))]]),
+            parse_mode="Markdown",
+        )
+        return
+    if data == "menu:create":
+        await query.message.reply_text(
+            "Отправьте ссылку на VK, YouTube, Rutube или прямой видеофайл. Поддерживаются таймкоды, например `?t=1m30s`.",
+            parse_mode="Markdown",
+        )
+        return
+    if data == "menu:help":
+        await query.message.reply_text(
+            "1. Отправьте ссылку на видео.\n2. Нажмите «Открыть комнату».\n3. Поделитесь приглашением.\n\n"
+            "Play, пауза и перемотка синхронизируются у участников. В разделе «Мои комнаты» можно открыть или удалить комнату. "
+            "Хранятся 5 последних: при создании шестой самая старая удаляется автоматически."
+        )
+        return
+    if data in {"menu:rooms", "room:list"}:
+        await show_user_rooms(query.message, query.from_user.id)
+        return
 
-async def rooms_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.callback_query.answer()
-    await update.effective_message.reply_text("📂 *Твои комнаты*\n_(В разработке)_", parse_mode='Markdown')
+    match = re.fullmatch(r"room:(view|delete|confirm):(\d+)", data)
+    if not match:
+        return
+    action = match.group(1)
+    room_id = int(match.group(2))
+    user_id = query.from_user.id
+    if action == "view":
+        await show_room_details(query.message, user_id, room_id)
+        return
+    if action == "delete":
+        room = get_room(room_id)
+        if not room or room["creator_id"] != user_id:
+            await query.message.reply_text("Комната не найдена или вы не её владелец.")
+            return
+        buttons = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Да, удалить", callback_data=f"room:confirm:{room_id}")],
+            [InlineKeyboardButton("Отмена", callback_data=f"room:view:{room_id}")],
+        ])
+        await query.message.reply_text(
+            f"Удалить комнату #{room_id}? Все участники потеряют доступ к ней. Это действие нельзя отменить.",
+            reply_markup=buttons,
+        )
+        return
 
-async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.callback_query.answer()
-    await update.effective_message.reply_text("⚙️ *Настройки*\n_(В разработке)_", parse_mode='Markdown')
+    if delete_room(room_id, user_id):
+        await query.message.reply_text(f"Комната #{room_id} удалена.")
+    else:
+        await query.message.reply_text("Комната уже удалена или вы не её владелец.")
+    await show_user_rooms(query.message, user_id)
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.callback_query.answer()
-    text = "ℹ️ *Как использовать:*\n1. Нажми 'Создать комнату'\n2. Отправь ссылку\n3. Жми 'Открыть комнату'\n4. Зови друзей!\n\n⏱️ Таймкоды: `?t=1m30s`"
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
 
 async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    text = update.message.text
-    logger.info(f"Link from {user.id}: {text}")
-    
-    platform, url, start_time = parse_video_link(text)
-    if not url:
-        await update.message.reply_text("❌ Не понял ссылку. Попробуй VK, YouTube или Rutube.")
-        return
-    
-    room_id = create_room(user.id, url, platform, start_time)
-    if not room_id:
-        await update.message.reply_text("️ Ошибка создания комнаты.")
-        return
-    
-    bot_user = (await context.bot.get_me()).username
-    invite = f"https://t.me/{bot_user}?start=room_{room_id}"
-    app_url = f"{MINI_APP_URL}?room={room_id}&video={url}&platform={platform}&start={start_time}"
-    
-    kb = [
-        [InlineKeyboardButton("🚀 ОТКРЫТЬ КОМНАТУ", web_app=WebAppInfo(url=app_url))],
-        [InlineKeyboardButton("📩 Пригласить друга", url=invite)]
-    ]
-    time_txt = f" (старт с {start_time}с)" if start_time else ""
-    await update.message.reply_text(f"✅ *Комната #{room_id} создана!*\n {platform.upper()}{time_txt}\n\n👇 Жми:", reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
-
-# --- ЗАПУСК ---
-if __name__ == '__main__':
-    logger.info("="*40 + "\nЗАПУСК SyncView Bot (FINAL)\n" + "="*40)
     try:
-        init_db()
-        app = Application.builder().token(BOT_TOKEN).build()
-        app.add_handler(CommandHandler("start", start))
-        app.add_handler(CallbackQueryHandler(lambda u, c: (show_main_menu(u) if u.callback_query.data == "menu_cmd" else (create_cmd(u, c) if u.callback_query.data == "create_cmd" else (rooms_cmd(u, c) if u.callback_query.data == "rooms_cmd" else (settings_cmd(u, c) if u.callback_query.data == "settings_cmd" else help_cmd(u, c)))))))
-        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_link))
-        logger.info("✅ Бот готов!")
-        app.run_polling(allowed_updates=Update.ALL_TYPES)
-    except Exception as e:
-        logger.critical(f"CRASH: {e}", exc_info=True)
+        await create_and_reply(update, context, update.effective_message.text or "")
+    except ValueError as exc:
+        await update.effective_message.reply_text(f"Не смог распознать ссылку: {html.escape(str(exc))}")
+    except Exception as exc:
+        logger.exception("Room creation failed; database path: %s", DB_PATH)
+        detail = str(exc).strip() or "Неизвестная ошибка"
+        await update.effective_message.reply_text(
+            f"Комнату создать не получилось: {type(exc).__name__}: {detail[:400]}"
+        )
+
+
+async def webapp_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Receives Telegram Web App sendData() payloads, creates a real SQLite room."""
+    message = update.effective_message
+    try:
+        raw = getattr(message, "web_app_data", None)
+        if not raw:
+            await message.reply_text("Нет данных Mini App. Отправьте ссылку обычным сообщением.")
+            return
+        payload = json.loads(raw.data)
+        if payload.get("type") != "create_room":
+            raise ValueError("Неверный тип данных Mini App")
+        await create_and_reply(update, context, str(payload.get("url", "")), source="miniapp")
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        await message.reply_text(f"Mini App не смог создать комнату: {html.escape(str(exc))}")
+    except Exception:
+        logger.exception("Mini App room creation failed")
+        await message.reply_text("Ошибка создания комнаты из Mini App. Отправьте ссылку боту обычным сообщением.")
+
+
+async def text_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (update.effective_message.text or "").strip()
+    if "http://" in text or "https://" in text:
+        await handle_link(update, context)
+    else:
+        await update.effective_message.reply_text("Отправьте ссылку на видео или откройте меню /start.", reply_markup=main_keyboard())
+
+
+async def post_init(application: Application):
+    await application.bot.set_my_commands([
+        ("start", "Открыть SyncView"), ("rooms", "Мои комнаты"), ("help", "Как пользоваться")
+    ])
+    await application.bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="🎬 SyncView", web_app=WebAppInfo(url=MINI_APP_URL)))
+
+
+def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN is empty")
+    init_db()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("rooms", rooms_command))
+    app.add_handler(CommandHandler("help", lambda u, c: u.effective_message.reply_text("Отправьте ссылку, откройте комнату и пригласите друга.")))
+    app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, webapp_data))
+    app.add_handler(CallbackQueryHandler(callbacks, pattern=r"^(?:menu:|room:)"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_router))
+    logger.info("SyncView bot polling started")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
