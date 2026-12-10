@@ -104,9 +104,25 @@ async def handler(ws, path=None):
                 if is_host and data.get("video_url"):
                     room["state"]["video_url"] = str(data["video_url"])[:2048]
                     room["state"]["platform"] = str(data.get("platform") or "other")[:30]
+                # Видео из любого join восстанавливает пустое состояние комнаты
+                # (перезапуск сервера или вход по ссылке без параметров).
+                seeded = False
+                if data.get("video_url") and not room["state"].get("video_url"):
+                    room["state"]["video_url"] = str(data["video_url"])[:2048]
+                    room["state"]["platform"] = str(data.get("platform") or "other")[:30]
+                    room["state"]["current_time"] = start_time
+                    seeded = True
                 if is_new_client:
                     room["clients"].append(ws)
                 await ws.send(json.dumps({"type": "init", "state": room["state"], "participants": len(room["clients"]), "names": [item["name"] for item in room["participants"].values()], "messages": room.get("messages", [])}, ensure_ascii=False))
+                if seeded:
+                    await broadcast(room_id, {
+                        "type": "video_changed",
+                        "video": {"url": room["state"]["video_url"], "platform": room["state"]["platform"],
+                                  "start_time": room["state"]["current_time"], "auto_play": False},
+                        "state": room["state"], "changed_by": name,
+                        "participants": len(room["clients"]),
+                    }, exclude=ws)
                 if is_new_client:
                     await broadcast(room_id, {"type": "user_joined", "name": name, "participants": len(room["clients"])}, exclude=ws)
                 log.info("join room=%s name=%s count=%d", room_id, name, len(room["clients"]))
@@ -138,15 +154,10 @@ async def handler(ws, path=None):
                 # Рассылаем ВСЕМ включая отправителя для гарантии синхронизации
                 await broadcast(room_id, {"type": "state_updated", "state": room["state"], "updated_by": name, "participants": len(room["clients"])})
             elif kind == "change_video":
-                # Только хост (первый участник) может менять видео
+                # Менять видео может любой участник комнаты, не только создатель.
                 room = rooms.get(room_id)
                 if not room:
                     continue
-                participant = room["participants"].get(ws, {})
-                if not participant.get("is_host", False):
-                    await ws.send(json.dumps({"type": "error", "message": "permission_denied"}))
-                    continue
-
                 video = data.get("video") if isinstance(data.get("video"), dict) else {}
                 video_url = str(video.get("url") or "").strip()
                 video_platform = str(video.get("platform") or "").strip().lower()
