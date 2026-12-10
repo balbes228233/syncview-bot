@@ -5,10 +5,12 @@ import asyncio
 import json
 import logging
 import math
+import mimetypes
 import os
 import time
+from pathlib import Path
 from http import HTTPStatus
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 import websockets
 
@@ -16,6 +18,33 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("syncview.server")
 rooms = {}
 EMPTY_ROOM_TTL = 6 * 60 * 60
+WEBAPP_DIR = Path(__file__).resolve().parent / "webapp"
+
+
+def _search_youtube(query):
+    """Search public YouTube results via yt-dlp; no API key required."""
+    import yt_dlp
+    options = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": True,
+               "default_search": "ytsearch8", "socket_timeout": 12}
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info("ytsearch8:" + query, download=False)
+    output = []
+    for item in (info or {}).get("entries", [])[:8]:
+        if not item:
+            continue
+        video_id = item.get("id")
+        if not video_id:
+            continue
+        duration = item.get("duration")
+        duration_text = ""
+        if duration:
+            duration = int(duration)
+            duration_text = f"{duration // 60}:{duration % 60:02d}"
+        output.append({"id": video_id, "title": item.get("title") or "Видео",
+                       "channel": item.get("channel") or item.get("uploader") or "YouTube",
+                       "duration": duration_text,
+                       "thumbnail": item.get("thumbnail") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"})
+    return output
 
 
 def _seconds(value, default=0.0):
@@ -45,17 +74,50 @@ def _get_path(request):
 
 
 async def process_request(path, request_headers=None):
-    path = urlparse(_get_path(path)).path
+    request_path = _get_path(path)
+    path = urlparse(request_path).path
     headers = getattr(request_headers, "headers", request_headers)
     upgrade = ""
     if headers is not None and hasattr(headers, "get"):
         upgrade = headers.get("Upgrade") or headers.get("upgrade") or ""
     if str(upgrade).strip().lower() == "websocket":
         return None
-    if path in ("/", "/health", "/healthz"):
-        body = json.dumps({"status": "ok", "rooms": len(rooms)}).encode()
-        return HTTPStatus.OK, [("Content-Type", "application/json"), ("Content-Length", str(len(body)))], body
-    return None
+    if path in ("/health", "/healthz"):
+        body = json.dumps({"status": "ok", "service": "syncview", "rooms": len(rooms)}).encode()
+        return HTTPStatus.OK, [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store")], body
+    if path == "/api/search":
+        query = (parse_qs(urlparse(request_path).query).get("q") or [""])[0].strip()[:180]
+        if not query:
+            body = json.dumps({"results": []}).encode()
+            return HTTPStatus.OK, [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body)),), ("Access-Control-Allow-Origin", "*")], body
+        try:
+            results = await asyncio.to_thread(_search_youtube, query)
+            body = json.dumps({"results": results}, ensure_ascii=False).encode()
+            return HTTPStatus.OK, [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body))), ("Access-Control-Allow-Origin", "*")], body
+        except Exception as exc:
+            log.warning("Video search failed: %s", exc)
+            body = json.dumps({"error": "search_unavailable"}).encode()
+            return HTTPStatus.BAD_GATEWAY, [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Access-Control-Allow-Origin", "*")], body
+    # Serve the Mini App from the same Render service as the WebSocket relay.
+    # Resolve paths strictly inside webapp/ to prevent directory traversal.
+    relative = "index.html" if path == "/" else path.lstrip("/")
+    candidate = (WEBAPP_DIR / relative).resolve()
+    try:
+        candidate.relative_to(WEBAPP_DIR.resolve())
+    except ValueError:
+        return HTTPStatus.FORBIDDEN, [("Content-Length", "0")], b""
+    if candidate.is_file():
+        content = candidate.read_bytes()
+        content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+        if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
+            content_type += "; charset=utf-8"
+        headers = [("Content-Type", content_type), ("Content-Length", str(len(content)))]
+        if candidate.name == "index.html":
+            headers.append(("Cache-Control", "no-cache"))
+        else:
+            headers.append(("Cache-Control", "public, max-age=300"))
+        return HTTPStatus.OK, headers, content
+    return HTTPStatus.NOT_FOUND, [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", "9")], b"Not found"
 
 
 async def handler(ws, path=None):

@@ -55,12 +55,27 @@
     if (scriptPromises.has(src)) return scriptPromises.get(src);
     const promise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      const timer = setTimeout(() => reject(new Error('Плеер не загрузился. Проверьте интернет.')), 15000);
+      const timer = setTimeout(() => {
+        script.remove();
+        reject(new Error('Плеер не загрузился. Возможно, сеть или блокировщик запрещает доступ к сервису.'));
+      }, 20000);
       script.src = src;
       script.async = true;
-      script.onload = () => { clearTimeout(timer); resolve(); };
-      script.onerror = () => { clearTimeout(timer); reject(new Error('Не удалось загрузить API плеера.')); };
+      script.onload = () => {
+        clearTimeout(timer);
+        if (isReady()) resolve();
+        else reject(new Error('Скрипт плеера загружен, но API не инициализировалось.'));
+      };
+      script.onerror = () => {
+        clearTimeout(timer);
+        script.remove();
+        reject(new Error('Не удалось загрузить API плеера. Проверьте сеть или блокировщик контента.'));
+      };
       document.head.appendChild(script);
+    }).catch(error => {
+      // Не кэшируем ошибку навсегда: следующий участник/повторная попытка сможет загрузить API заново.
+      scriptPromises.delete(src);
+      throw error;
     });
     scriptPromises.set(src, promise);
     return promise;
@@ -69,37 +84,33 @@
   function loadYouTube() {
     if (root.YT && root.YT.Player) return Promise.resolve();
     if (youtubePromise) return youtubePromise;
-    
-    let retryCount = 0;
-    const maxRetries = 2;
-    
+
     youtubePromise = new Promise((resolve, reject) => {
-      const attemptLoad = () => {
-        const previous = root.onYouTubeIframeAPIReady;
-        const timer = setTimeout(() => {
-          retryCount++;
-          if (retryCount <= maxRetries) {
-            console.log(`YouTube API retry ${retryCount}/${maxRetries}`);
-            attemptLoad();
-          } else {
-            reject(new Error('YouTube API не отвечает.'));
-          }
-        }, 10000);
-        
-        root.onYouTubeIframeAPIReady = function () {
-          clearTimeout(timer);
-          if (typeof previous === 'function') previous();
-          resolve();
-        };
-        loadScript('https://www.youtube.com/iframe_api', () => root.YT && root.YT.Player).catch(() => {
-          clearTimeout(timer);
-          retryCount++;
-          if (retryCount <= maxRetries) attemptLoad();
-          else reject(new Error('YouTube API не загружается'));
-        });
+      const previous = root.onYouTubeIframeAPIReady;
+      let settled = false;
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
       };
-      
-      attemptLoad();
+      const timer = setTimeout(() => finish(new Error(
+        'YouTube API не ответил. Проверьте доступ к youtube.com и отключите блокировщик для этой страницы.'
+      )), 20000);
+
+      root.onYouTubeIframeAPIReady = function () {
+        try { if (typeof previous === 'function') previous(); } catch (_) {}
+        finish();
+      };
+      loadScript('https://www.youtube.com/iframe_api', () => root.YT && root.YT.Player)
+        .then(() => {
+          if (root.YT && root.YT.Player) finish();
+        })
+        .catch(finish);
+    }).catch(error => {
+      youtubePromise = null;
+      throw error;
     });
     return youtubePromise;
   }
@@ -118,6 +129,9 @@
       this.destroyed = false;
       this.pendingRemote = null;
       this.suppressUntil = 0;
+      this.readyTimer = setTimeout(() => {
+        if (!this.ready && !this.destroyed) this.error(new Error('Плеер долго не отвечает. Проверьте, доступен ли сайт видео и не блокирует ли его браузер.'));
+      }, 25000);
     }
 
     async init() {
@@ -154,6 +168,7 @@
     markReady() {
       if (this.ready || this.destroyed) return;
       this.ready = true;
+      clearTimeout(this.readyTimer);
       if (this.options.onReady) this.options.onReady();
       if (this.pendingRemote) {
         const pending = this.pendingRemote;
@@ -241,10 +256,10 @@
       const id = videoId('vk', this.videoUrl);
       const match = id.match(/^(-?\d+)_(\d+)$/);
       if (!match) throw new Error('Не удалось определить видео VK.');
-      await loadScript('https://vk.ru/js/api/videoplayer.js', () => root.VK && root.VK.VideoPlayer);
+      await loadScript('https://vk.com/js/api/videoplayer.js', () => root.VK && root.VK.VideoPlayer);
       const iframe = document.createElement('iframe');
       const start = `${String(Math.floor(this.start / 3600)).padStart(2, '0')}h${String(Math.floor(this.start / 60) % 60).padStart(2, '0')}m${String(Math.floor(this.start) % 60).padStart(2, '0')}s`;
-      iframe.src = `https://vk.ru/video_ext.php?oid=${encodeURIComponent(match[1])}&id=${encodeURIComponent(match[2])}&hd=2&js_api=1&t=${start}`;
+      iframe.src = `https://vk.com/video_ext.php?oid=${encodeURIComponent(match[1])}&id=${encodeURIComponent(match[2])}&hd=2&js_api=1&t=${start}`;
       iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
       iframe.allowFullscreen = true;
       this.container.appendChild(iframe);
@@ -266,9 +281,9 @@
         seek: seconds => player.seek(seconds),
         changeVideo: (nextUrl, seconds = 0) => {
           const next = new URL(nextUrl);
-          const video = videoId('vk', nextUrl).match(/^(-?\\d+)_(\\d+)$/);
+          const video = videoId('vk', nextUrl).match(/^(-?\d+)_(\d+)$/);
           if (!video) throw new Error('Не удалось определить видео VK.');
-          iframe.src = `https://vk.ru/video_ext.php?oid=${encodeURIComponent(video[1])}&id=${encodeURIComponent(video[2])}&hd=2&js_api=1&t=${Math.floor(seconds)}s`;
+          iframe.src = `https://vk.com/video_ext.php?oid=${encodeURIComponent(video[1])}&id=${encodeURIComponent(video[2])}&hd=2&js_api=1&t=${Math.floor(seconds)}s`;
         },
         getPosition: () => finiteTime(player.getCurrentTime(), this.lastPosition),
         getDuration: () => player.getDuration(),
@@ -400,6 +415,7 @@
 
     destroy() {
       this.destroyed = true;
+      clearTimeout(this.readyTimer);
       if (this.adapter && this.adapter.destroy) this.adapter.destroy();
       this.adapter = null;
       this.container.replaceChildren();

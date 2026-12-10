@@ -179,6 +179,18 @@
     return key;
   }
 
+  function decodeStartParam(raw) {
+    try {
+      const b64 = String(raw || '').replace(/-/g, '+').replace(/_/g, '/');
+      if (!b64) return null;
+      const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+      const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+      const obj = JSON.parse(new TextDecoder().decode(bytes));
+      if (obj && typeof obj.r === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(obj.r)) return obj;
+    } catch (_) {}
+    return null;
+  }
+
   function generateRoomKey() {
     return Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
@@ -564,6 +576,7 @@
       if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
       if (msg.name !== state.name) {
         appendChatSystem(`${msg.name} вошёл в комнату`);
+        toast(`${msg.name} вошёл в комнату`);
       }
     } else if (kind === 'user_left') {
       if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
@@ -714,6 +727,110 @@
     }
   }
 
+  function setPickerTab(tab) {
+    ['search', 'allSearch', 'link'].forEach(name => {
+      const active = name === tab;
+      $(name + 'Tab').classList.toggle('active', active);
+      $(name + 'Panel').hidden = !active;
+    });
+  }
+
+  async function searchEverywhere() {
+    const query = $('allSearchInput').value.trim();
+    if (!query) { toast('Напиши название видео'); return; }
+    const selected = [...document.querySelectorAll('.search-source-option:checked')].map(el => el.value);
+    const provider = $('searchAllSources').checked ? ['youtube','vk','rutube','dailymotion','vimeo'] : selected;
+    if (!provider.length) { toast('Выбери хотя бы одну платформу'); return; }
+    const results = $('allSearchResults');
+    const button = $('allSearchBtn');
+    button.disabled = true; button.textContent = 'Ищем…';
+    results.innerHTML = '<div class="search-empty">Ищем на выбранных платформах…</div>';
+    try {
+      const platforms = provider;
+      results.replaceChildren();
+      if (platforms.includes('youtube')) {
+        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {headers: {'Accept':'application/json'}});
+        if (!response.ok) throw new Error('Поиск YouTube временно недоступен.');
+        const data = await response.json();
+        (data.results || []).forEach(item => {
+          const card = document.createElement('button'); card.type = 'button'; card.className = 'search-result';
+          const img = document.createElement('img'); img.src = item.thumbnail || ''; img.alt = ''; img.loading = 'lazy';
+          const copy = document.createElement('span'); copy.className = 'search-result-copy';
+          const title = document.createElement('span'); title.className = 'search-result-title'; title.textContent = item.title || 'Видео';
+          const meta = document.createElement('span'); meta.className = 'search-result-meta'; meta.textContent = `YouTube · ${[item.channel, item.duration].filter(Boolean).join(' · ')}`;
+          copy.append(title, meta); card.append(img, copy);
+          card.addEventListener('click', () => {
+            const url = `https://www.youtube.com/watch?v=${encodeURIComponent(item.id)}`;
+            $('videoUrlInput').value = url; toggleClearUrlBtn(); handleUserSubmitVideo(url, true);
+          });
+          results.append(card);
+        });
+      }
+      const external = {
+        vk: {name:'VK Видео', url:`https://vk.com/video?q=${encodeURIComponent(query)}`},
+        rutube: {name:'Rutube', url:`https://rutube.ru/search/?query=${encodeURIComponent(query)}`},
+        dailymotion: {name:'Dailymotion', url:`https://www.dailymotion.com/search/${encodeURIComponent(query)}/videos`},
+        vimeo: {name:'Vimeo', url:`https://vimeo.com/search?q=${encodeURIComponent(query)}`}
+      };
+      Object.keys(external).filter(key => platforms.includes(key)).forEach(key => {
+        const item = external[key];
+        const card = document.createElement('button'); card.type = 'button'; card.className = 'search-result';
+        const img = document.createElement('img'); img.src = key === 'vk' ? 'https://vk.com/images/video/thumb_placeholder.png' : 'https://rutube.ru/static/img/logo.png'; img.alt = item.name;
+        const copy = document.createElement('span'); copy.className = 'search-result-copy';
+        const title = document.createElement('span'); title.className = 'search-result-title'; title.textContent = `Искать «${query}» на ${item.name}`;
+        const meta = document.createElement('span'); meta.className = 'search-result-meta'; meta.textContent = 'Откроется поиск платформы; найденное видео можно добавить по ссылке';
+        copy.append(title, meta); card.append(img, copy); card.addEventListener('click', () => window.open(item.url, '_blank', 'noopener'));
+        results.append(card);
+      });
+      if (!results.children.length) results.innerHTML = '<div class="search-empty">Ничего не найдено. Попробуй другое название.</div>';
+    } catch (error) {
+      results.innerHTML = ''; const msg = document.createElement('div'); msg.className = 'search-empty'; msg.textContent = error.message || 'Ошибка поиска'; results.append(msg);
+    } finally { button.disabled = false; button.textContent = 'Найти'; }
+  }
+
+  async function searchVideos() {
+    const query = $('videoSearchInput').value.trim();
+    if (!query) { toast('Напиши, что ищем'); return; }
+    const results = $('videoSearchResults');
+    const button = $('videoSearchBtn');
+    button.disabled = true;
+    button.textContent = 'Ищем…';
+    results.innerHTML = '<div class="search-empty">Ищем видео…</div>';
+    try {
+      const endpoint = `/api/search?q=${encodeURIComponent(query)}`;
+      const response = await fetch(endpoint, {headers: {'Accept': 'application/json'}});
+      if (!response.ok) throw new Error('Поиск временно недоступен. Попробуй вставить ссылку.');
+      const data = await response.json();
+      if (!Array.isArray(data.results) || !data.results.length) {
+        results.innerHTML = '<div class="search-empty">Ничего не найдено. Попробуй другой запрос.</div>';
+        return;
+      }
+      results.replaceChildren();
+      data.results.forEach(item => {
+        const card = document.createElement('button');
+        card.type = 'button'; card.className = 'search-result';
+        const thumb = document.createElement('img'); thumb.src = item.thumbnail || ''; thumb.alt = ''; thumb.loading = 'lazy';
+        const copy = document.createElement('span'); copy.className = 'search-result-copy';
+        const title = document.createElement('span'); title.className = 'search-result-title'; title.textContent = item.title || 'Видео';
+        const meta = document.createElement('span'); meta.className = 'search-result-meta'; meta.textContent = [item.channel, item.duration].filter(Boolean).join(' · ');
+        copy.append(title, meta); card.append(thumb, copy);
+        card.addEventListener('click', () => {
+          const url = `https://www.youtube.com/watch?v=${encodeURIComponent(item.id)}`;
+          $('videoUrlInput').value = url;
+          toggleClearUrlBtn();
+          handleUserSubmitVideo(url, true);
+        });
+        results.append(card);
+      });
+    } catch (error) {
+      results.innerHTML = '';
+      const message = document.createElement('div'); message.className = 'search-empty'; message.textContent = error.message || 'Ошибка поиска'; results.append(message);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Найти';
+    }
+  }
+
   function toggleClearUrlBtn() {
     const inp = $('videoUrlInput');
     const btn = $('clearUrlBtn');
@@ -778,6 +895,17 @@
     // Invite Buttons
     $('inviteBtn').addEventListener('click', copyInviteLink);
     $('modalInviteBtn').addEventListener('click', copyInviteLink);
+
+    // Search / link picker
+    $('searchTab').addEventListener('click', () => setPickerTab('search'));
+    $('allSearchTab').addEventListener('click', () => setPickerTab('allSearch'));
+    $('linkTab').addEventListener('click', () => setPickerTab('link'));
+    $('allSearchBtn').addEventListener('click', searchEverywhere);
+    $('searchAllSources').addEventListener('change', e => { document.querySelectorAll('.search-source-option').forEach(el => { el.checked = e.target.checked; }); });
+    document.querySelectorAll('.search-source-option').forEach(el => el.addEventListener('change', () => { const options = [...document.querySelectorAll('.search-source-option')]; $('searchAllSources').checked = options.every(item => item.checked); }));
+    $('allSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchEverywhere(); } });
+    $('videoSearchBtn').addEventListener('click', searchVideos);
+    $('videoSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchVideos(); } });
 
     // URL Input Bar
     const urlInput = $('videoUrlInput');
@@ -903,11 +1031,24 @@
     attachListeners();
     startSyncLoop();
 
+    // One-tap room link: t.me startapp carries room key + video in start_param
+    const startParam = params.get('tgWebAppStartParam') ||
+      (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '';
+    const fromStart = decodeStartParam(startParam);
+    if (fromStart) {
+      state.room = fromStart.r.startsWith('room_') ? fromStart.r : `room_${fromStart.r}`;
+      if (fromStart.v) {
+        state.video = fromStart.v;
+        state.platform = fromStart.p || state.platform;
+        state.start = Number(fromStart.s) || 0;
+      }
+    }
+
     // Room key from URL: support both old numeric IDs and new room_key format
     const urlRoom = params.get('room') || '';
     if (urlRoom && /^[A-Za-z0-9_-]{1,32}$/.test(urlRoom)) {
       state.room = urlRoom.startsWith('room_') ? urlRoom : `room_${urlRoom}`;
-    } else {
+    } else if (!fromStart) {
       state.room = generateRoomKey();
     }
     
