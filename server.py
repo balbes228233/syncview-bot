@@ -300,13 +300,10 @@ async def handler(ws, path=None):
                 }, "clients": [], "messages": [], "participants": {}, "start_time": start_time, "empty_since": None})
                 room["empty_since"] = None
                 room.setdefault("participants", {})
-                # Первый подключившийся считается временным "хостом" для управления видео
-                is_host = len(room["clients"]) == 0 and not room["state"].get("video_url")
+                # No host/owner role: every connected participant has equal controls.
+                # The shared room state is authoritative for everyone.
                 is_new_client = ws not in room["clients"]
-                room["participants"][ws] = {"name": name, "joined_at": time.time(), "is_host": is_host}
-                if is_host and data.get("video_url"):
-                    room["state"]["video_url"] = str(data["video_url"])[:2048]
-                    room["state"]["platform"] = str(data.get("platform") or "other")[:30]
+                room["participants"][ws] = {"name": name, "joined_at": time.time()}
                 # Видео из любого join восстанавливает пустое состояние комнаты
                 # (перезапуск сервера или вход по ссылке без параметров).
                 seeded = False
@@ -335,6 +332,7 @@ async def handler(ws, path=None):
             elif not room_id:
                 await ws.send(json.dumps({"type": "error", "message": "join_first"}))
             elif kind == "update_state":
+                # Equal access: every room participant may play, pause and seek.
                 room = rooms.get(room_id)
                 if not room:
                     continue
@@ -357,7 +355,7 @@ async def handler(ws, path=None):
                 # Рассылаем ВСЕМ включая отправителя для гарантии синхронизации
                 await broadcast(room_id, {"type": "state_updated", "state": room["state"], "updated_by": name, "participants": len(room["clients"]), "names": participant_names(room)})
             elif kind == "change_video":
-                # Менять видео может любой участник комнаты, не только создатель.
+                # Equal access: any participant may replace the shared video URL.
                 room = rooms.get(room_id)
                 if not room:
                     continue
