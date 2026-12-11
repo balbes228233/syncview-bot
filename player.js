@@ -6,6 +6,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
+  const YT_SRC = 'https://www.youtube.com/iframe_api';
+  const VK_SRC = 'https://vk.ru/js/api/videoplayer.js';
+  const DEFAULT_READY_TIMEOUT = 20000;
+
   const scriptPromises = new Map();
   let youtubePromise = null;
 
@@ -50,69 +54,101 @@
     return finiteTime(position + elapsed);
   }
 
-  function loadScript(src, isReady) {
+  // Forget a script so the next loadScript() really downloads it again.
+  function forgetScript(src) {
+    scriptPromises.delete(src);
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('script[src="' + src + '"]').forEach(node => node.remove());
+  }
+
+  function loadScript(src, isReady, timeoutMs = 12000) {
     if (isReady()) return Promise.resolve();
     if (scriptPromises.has(src)) return scriptPromises.get(src);
     const promise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      const timer = setTimeout(() => {
-        script.remove();
-        reject(new Error('Плеер не загрузился. Возможно, сеть или блокировщик запрещает доступ к сервису.'));
-      }, 20000);
+      let done = false;
+      const finish = error => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (error) {
+          script.remove();
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => finish(new Error('Плеер не загрузился. Проверьте интернет.')), timeoutMs);
       script.src = src;
       script.async = true;
-      script.onload = () => {
-        clearTimeout(timer);
-        if (isReady()) resolve();
-        else reject(new Error('Скрипт плеера загружен, но API не инициализировалось.'));
-      };
-      script.onerror = () => {
-        clearTimeout(timer);
-        script.remove();
-        reject(new Error('Не удалось загрузить API плеера. Проверьте сеть или блокировщик контента.'));
-      };
+      script.onload = () => finish();
+      script.onerror = () => finish(new Error('Не удалось загрузить API плеера.'));
       document.head.appendChild(script);
-    }).catch(error => {
-      // Не кэшируем ошибку навсегда: следующий участник/повторная попытка сможет загрузить API заново.
-      scriptPromises.delete(src);
-      throw error;
     });
     scriptPromises.set(src, promise);
+    // A failed download must not be cached forever: the next attempt loads the script again.
+    promise.catch(() => { if (scriptPromises.get(src) === promise) scriptPromises.delete(src); });
     return promise;
   }
 
+  function waitFor(isReady, timeoutMs, step = 150) {
+    return new Promise((resolve, reject) => {
+      if (isReady()) { resolve(); return; }
+      const started = Date.now();
+      const timer = setInterval(() => {
+        if (isReady()) { clearInterval(timer); resolve(); }
+        else if (Date.now() - started >= timeoutMs) { clearInterval(timer); reject(new Error('YouTube API не отвечает.')); }
+      }, step);
+    });
+  }
+
+  function youtubeReady() {
+    return Boolean(root.YT && root.YT.Player);
+  }
+
   function loadYouTube() {
-    if (root.YT && root.YT.Player) return Promise.resolve();
+    if (youtubeReady()) return Promise.resolve();
     if (youtubePromise) return youtubePromise;
 
-    youtubePromise = new Promise((resolve, reject) => {
-      const previous = root.onYouTubeIframeAPIReady;
-      let settled = false;
-      const finish = (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolve();
+    const promise = new Promise((resolve, reject) => {
+      const maxAttempts = 3;
+      let attempts = 0;
+      let finished = false;
+      const finish = error => {
+        if (finished) return;
+        finished = true;
+        if (error) reject(error); else resolve();
       };
-      const timer = setTimeout(() => finish(new Error(
-        'YouTube API не ответил. Проверьте доступ к youtube.com и отключите блокировщик для этой страницы.'
-      )), 20000);
 
+      // YouTube calls this global when its API is ready.
+      const previous = root.onYouTubeIframeAPIReady;
       root.onYouTubeIframeAPIReady = function () {
-        try { if (typeof previous === 'function') previous(); } catch (_) {}
+        if (typeof previous === 'function') { try { previous(); } catch (_) {} }
         finish();
       };
-      loadScript('https://www.youtube.com/iframe_api', () => root.YT && root.YT.Player)
-        .then(() => {
-          if (root.YT && root.YT.Player) finish();
-        })
-        .catch(finish);
-    }).catch(error => {
-      youtubePromise = null;
-      throw error;
+
+      const retry = error => {
+        if (finished) return;
+        forgetScript(YT_SRC);
+        if (attempts >= maxAttempts) finish(error);
+        else setTimeout(attempt, 600 * attempts);
+      };
+
+      const attempt = () => {
+        if (finished) return;
+        attempts += 1;
+        loadScript(YT_SRC, youtubeReady, 10000)
+          .then(() => waitFor(youtubeReady, 8000))
+          .then(() => finish(), retry);
+      };
+
+      attempt();
     });
-    return youtubePromise;
+
+    youtubePromise = promise;
+    // Do not keep a failed promise: the next video must be able to try again.
+    promise.catch(() => { if (youtubePromise === promise) youtubePromise = null; });
+    return promise;
   }
 
   class SyncPlayer {
@@ -125,26 +161,68 @@
       this.lastPosition = this.start;
       this.lastDuration = 0;
       this.adapter = null;
+      this.root = null;
       this.ready = false;
       this.destroyed = false;
       this.pendingRemote = null;
       this.suppressUntil = 0;
-      this.readyTimer = setTimeout(() => {
-        if (!this.ready && !this.destroyed) this.error(new Error('Плеер долго не отвечает. Проверьте, доступен ли сайт видео и не блокирует ли его браузер.'));
-      }, 25000);
+      this.watchdog = null;
+      this.readyTimeout = options.readyTimeout !== undefined ? Number(options.readyTimeout) : DEFAULT_READY_TIMEOUT;
+    }
+
+    // Every player lives in its own wrapper, so destroying an old player
+    // can never wipe the DOM of a newer one in the same container.
+    ensureRoot() {
+      if (!this.root) {
+        this.root = document.createElement('div');
+        this.root.className = 'sv-player-root';
+        this.root.style.cssText = 'width:100%;height:100%;';
+        this.container.appendChild(this.root);
+      }
+      return this.root;
     }
 
     async init() {
+      if (this.destroyed) return this;
+      this.startWatchdog();
       try {
-        if (this.platform === 'direct') this.adapter = this.createDirect();
-        else if (this.platform === 'youtube') this.adapter = await this.createYouTube();
-        else if (this.platform === 'vk') this.adapter = await this.createVk();
-        else if (this.platform === 'rutube') this.adapter = await this.createRutube();
+        this.ensureRoot();
+        let adapter = null;
+        if (this.platform === 'direct') adapter = this.createDirect();
+        else if (this.platform === 'youtube') adapter = await this.createYouTube();
+        else if (this.platform === 'vk') adapter = await this.createVk();
+        else if (this.platform === 'rutube') adapter = await this.createRutube();
         else throw new Error('Эта платформа пока не поддерживается.');
+        if (this.destroyed) {
+          if (adapter && adapter.destroy) { try { adapter.destroy(); } catch (_) {} }
+          return this;
+        }
+        this.adapter = adapter;
       } catch (error) {
-        this.error(error);
+        if (!this.destroyed) {
+          this.clearWatchdog();
+          this.error(error);
+        }
       }
       return this;
+    }
+
+    startWatchdog() {
+      this.clearWatchdog();
+      if (this.ready || this.destroyed || !(this.readyTimeout > 0)) return;
+      this.watchdog = setTimeout(() => {
+        this.watchdog = null;
+        if (this.ready || this.destroyed) return;
+        if (this.options.onTimeout) this.options.onTimeout(this);
+        else this.error(new Error('Плеер не отвечает. Проверьте интернет и попробуйте ещё раз.'));
+      }, this.readyTimeout);
+    }
+
+    clearWatchdog() {
+      if (this.watchdog) {
+        clearTimeout(this.watchdog);
+        this.watchdog = null;
+      }
     }
 
     error(error) {
@@ -168,8 +246,12 @@
     markReady() {
       if (this.ready || this.destroyed) return;
       this.ready = true;
-      clearTimeout(this.readyTimer);
-      if (this.options.onReady) this.options.onReady();
+      this.clearWatchdog();
+      try {
+        if (this.options.onReady) this.options.onReady(this);
+      } catch (error) {
+        if (root.console) root.console.error('[SyncView] onReady failed', error);
+      }
       if (this.pendingRemote) {
         const pending = this.pendingRemote;
         this.pendingRemote = null;
@@ -183,12 +265,17 @@
       video.playsInline = true;
       video.preload = 'metadata';
       video.src = this.videoUrl;
-      this.container.appendChild(video);
-      video.addEventListener('loadedmetadata', () => {
+      this.ensureRoot().appendChild(video);
+      let started = false;
+      // iOS and data-saver modes may skip loadedmetadata, so canplay/loadeddata also count as "ready".
+      const onLoaded = () => {
+        if (started) return;
+        started = true;
         if (this.start > 0) video.currentTime = this.start;
         this.time(video.currentTime, video.duration);
         this.markReady();
-      }, {once: true});
+      };
+      ['loadedmetadata', 'loadeddata', 'canplay'].forEach(name => video.addEventListener(name, onLoaded));
       video.addEventListener('timeupdate', () => this.time(video.currentTime, video.duration));
       video.addEventListener('play', () => this.local(true, video.currentTime, video.duration));
       video.addEventListener('pause', () => this.local(false, video.currentTime, video.duration));
@@ -215,15 +302,16 @@
       const id = videoId('youtube', this.videoUrl);
       if (!id) throw new Error('Не удалось определить YouTube-видео.');
       await loadYouTube();
+      if (this.destroyed) return null;
       const mount = document.createElement('div');
-      this.container.appendChild(mount);
+      this.ensureRoot().appendChild(mount);
       let player;
       player = new root.YT.Player(mount, {
         videoId: id,
         playerVars: {start: Math.floor(this.start), playsinline: 1, rel: 0},
         events: {
           onReady: () => {
-            this.time(player.getCurrentTime(), player.getDuration());
+            try { this.time(player.getCurrentTime(), player.getDuration()); } catch (_) {}
             this.markReady();
           },
           onStateChange: event => {
@@ -256,13 +344,14 @@
       const id = videoId('vk', this.videoUrl);
       const match = id.match(/^(-?\d+)_(\d+)$/);
       if (!match) throw new Error('Не удалось определить видео VK.');
-      await loadScript('https://vk.com/js/api/videoplayer.js', () => root.VK && root.VK.VideoPlayer);
+      await loadScript(VK_SRC, () => root.VK && root.VK.VideoPlayer);
+      if (this.destroyed) return null;
       const iframe = document.createElement('iframe');
       const start = `${String(Math.floor(this.start / 3600)).padStart(2, '0')}h${String(Math.floor(this.start / 60) % 60).padStart(2, '0')}m${String(Math.floor(this.start) % 60).padStart(2, '0')}s`;
-      iframe.src = `https://vk.com/video_ext.php?oid=${encodeURIComponent(match[1])}&id=${encodeURIComponent(match[2])}&hd=2&js_api=1&t=${start}`;
+      iframe.src = `https://vk.ru/video_ext.php?oid=${encodeURIComponent(match[1])}&id=${encodeURIComponent(match[2])}&hd=2&js_api=1&t=${start}`;
       iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
       iframe.allowFullscreen = true;
-      this.container.appendChild(iframe);
+      this.ensureRoot().appendChild(iframe);
       const player = root.VK.VideoPlayer(iframe);
       const onState = (playing, data) => this.local(playing, data && data.time, data && data.duration);
       player.on('inited', data => {
@@ -280,10 +369,9 @@
         pause: () => player.pause(),
         seek: seconds => player.seek(seconds),
         changeVideo: (nextUrl, seconds = 0) => {
-          const next = new URL(nextUrl);
           const video = videoId('vk', nextUrl).match(/^(-?\d+)_(\d+)$/);
           if (!video) throw new Error('Не удалось определить видео VK.');
-          iframe.src = `https://vk.com/video_ext.php?oid=${encodeURIComponent(video[1])}&id=${encodeURIComponent(video[2])}&hd=2&js_api=1&t=${Math.floor(seconds)}s`;
+          iframe.src = `https://vk.ru/video_ext.php?oid=${encodeURIComponent(video[1])}&id=${encodeURIComponent(video[2])}&hd=2&js_api=1&t=${Math.floor(seconds)}s`;
         },
         getPosition: () => finiteTime(player.getCurrentTime(), this.lastPosition),
         getDuration: () => player.getDuration(),
@@ -298,7 +386,6 @@
       iframe.src = `https://rutube.ru/play/embed/${encodeURIComponent(id)}?t=${Math.floor(this.start)}`;
       iframe.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
       iframe.allowFullscreen = true;
-      this.container.appendChild(iframe);
       let position = this.start;
       let duration = 0;
       const post = (type, data = {}) => {
@@ -313,21 +400,25 @@
         const data = message.data || {};
         if (message.type === 'player:ready') this.markReady();
         else if (message.type === 'player:currentTime') {
-          position = finiteTime(data.currentTime, position);
+          // Rutube sends the position as data.time
+          position = finiteTime(data.time !== undefined ? data.time : data.currentTime, position);
           this.time(position, duration);
         } else if (message.type === 'player:durationChange') {
           duration = Number(data.duration) || 0;
           this.time(position, duration);
         } else if (message.type === 'player:changeState') {
           if (data.state === 'playing') this.local(true, position, duration);
-          else if (['paused', 'stopped'].includes(data.state)) this.local(false, position, duration);
+          else if (['paused', 'pause', 'stopped'].includes(data.state)) this.local(false, position, duration);
         } else if (message.type === 'player:error') this.error(new Error('Rutube не разрешил воспроизведение этого видео.'));
       };
+      // Listener first, then the iframe: Rutube sends player:ready only once.
       root.addEventListener('message', onMessage);
+      this.ensureRoot().appendChild(iframe);
       return {
         play: () => post('player:play'),
         pause: () => post('player:pause'),
-        seek: seconds => { position = seconds; post('player:setCurrentTime', {currentTime: seconds}); },
+        // Rutube expects the target second in data.time
+        seek: seconds => { position = seconds; post('player:setCurrentTime', {time: seconds}); },
         changeVideo: (nextUrl, seconds = 0) => {
           const nextId = videoId('rutube', nextUrl);
           if (!nextId) throw new Error('Не удалось определить видео Rutube.');
@@ -366,6 +457,7 @@
       if (nextPlatform !== 'direct' && !nextId) throw new Error('Не удалось прочитать ID видео. Проверьте ссылку.');
       const nextStart = finiteTime(startTime);
       const oldAdapter = this.adapter;
+      const samePlatform = nextPlatform === this.platform;
       this.videoUrl = videoUrl;
       this.platform = nextPlatform;
       this.start = nextStart;
@@ -374,13 +466,13 @@
       this.ready = false;
       this.pendingRemote = {is_playing: false, current_time: nextStart, last_update: Date.now() / 1000, force_seek: true};
       this.suppressUntil = Date.now() + 1500;
-      if (oldAdapter && typeof oldAdapter.changeVideo === 'function') {
+      if (oldAdapter && samePlatform && typeof oldAdapter.changeVideo === 'function') {
         oldAdapter.changeVideo(videoUrl, nextStart);
         this.time(nextStart, 0);
         return;
       }
-      if (oldAdapter && oldAdapter.destroy) oldAdapter.destroy();
-      this.container.replaceChildren();
+      if (oldAdapter && oldAdapter.destroy) { try { oldAdapter.destroy(); } catch (_) {} }
+      if (this.root) this.root.replaceChildren();
       this.adapter = null;
       await this.init();
     }
@@ -415,10 +507,14 @@
 
     destroy() {
       this.destroyed = true;
-      clearTimeout(this.readyTimer);
-      if (this.adapter && this.adapter.destroy) this.adapter.destroy();
+      this.clearWatchdog();
+      const adapter = this.adapter;
       this.adapter = null;
-      this.container.replaceChildren();
+      if (adapter && adapter.destroy) { try { adapter.destroy(); } catch (_) {} }
+      if (this.root) {
+        this.root.remove();
+        this.root = null;
+      }
     }
   }
 

@@ -38,10 +38,10 @@ from telegram.ext import (
 )
 
 # Keep this token in place as requested. It is also possible to supply BOT_TOKEN in hosting.
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9141386296:AAEGhnn0ZYNyyv1gIWrysFgb9Rjrs5Ib7e4")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.getenv("DB_PATH", os.path.join(BASE_DIR, "data", "bot.db"))
-MINI_APP_URL = os.getenv("MINI_APP_URL", "https://syncview-bot.onrender.com")
+MINI_APP_URL = "https://roaring-semifreddo-ba7d34.netlify.app"
 BOT_USERNAME = os.getenv("BOT_USERNAME", "SyncViewBot")
 MAX_ROOMS_PER_USER = 5
 CAPTION_LIMIT = 1024

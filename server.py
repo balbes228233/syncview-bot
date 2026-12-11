@@ -39,6 +39,11 @@ def cleanup_empty_rooms(now=None):
             rooms.pop(room_id, None)
 
 
+def participant_names(room):
+    """Return a stable snapshot of names currently connected to a room."""
+    return [item.get("name", "Гость") for item in room.get("participants", {}).values()]
+
+
 def _get_path(request):
     # websockets 12 process_request receives (path, request_headers).
     # Newer versions pass (connection, request).
@@ -48,55 +53,184 @@ def _get_path(request):
 
 
 
+def _search_normalize(value):
+    value = html.unescape(str(value or "")).lower().replace("ё", "е")
+    value = re.sub(r"https?://\S+", " ", value)
+    value = re.sub(r"[^\w\s]", " ", value, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _youtube_initial_data(body):
+    """Extract ytInitialData without relying on a fragile non-greedy JSON regex."""
+    marker = re.search(r"ytInitialData\s*=\s*", body)
+    if not marker:
+        marker = re.search(r'"ytInitialData"\s*:\s*', body)
+    if not marker:
+        return None
+    begin = body.find("{", marker.end())
+    if begin < 0:
+        return None
+    depth, quoted, escaped = 0, False, False
+    for pos in range(begin, min(len(body), begin + 8_000_000)):
+        char = body[pos]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return jsonlib.loads(body[begin:pos + 1])
+                except Exception:
+                    return None
+    return None
+
+
 def _video_search(query, sources):
-    """Best-effort multi-provider public search; each provider is isolated."""
-    results, seen = [], set()
-    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36", "Accept-Language": "ru,en;q=0.8"}
+    """Best-effort multi-provider public search with normalized relevance ranking."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.7",
+    }
+    query_norm = _search_normalize(query)
+    query_terms = set(query_norm.split())
+    collected, seen = [], set()
+
+    def add(source, link, title):
+        link = html.unescape(str(link or "")).replace("\\u0026", "&").strip()
+        title = html.unescape(re.sub(r"<[^>]+>", "", str(title or ""))).strip()
+        if not link.startswith("https://") or not title:
+            return
+        if source == "youtube" and "youtube.com/watch?v=" not in link:
+            return
+        if source == "vk" and not re.search(r"(?:video|clip)-?\d+_\d+", link):
+            return
+        if source == "rutube" and "/video/" not in link:
+            return
+        key = re.sub(r"[?#].*$", "", link).rstrip("/").lower()
+        if key in seen:
+            return
+        seen.add(key)
+        title_norm = _search_normalize(title)
+        title_terms = set(title_norm.split())
+        overlap = len(query_terms & title_terms) / max(1, len(query_terms))
+        phrase = 1.0 if query_norm and query_norm in title_norm else 0.0
+        relevance = int(min(99, round(25 + overlap * 65 + phrase * 9)))
+        collected.append({"url": link, "title": title[:180], "platform": source, "_score": overlap + phrase * 0.5, "relevance": relevance})
+
     for source in sources:
         try:
+            bodies = []
             if source == "youtube":
-                url = "https://www.youtube.com/results?search_query=" + quote(query)
+                urls = ["https://www.youtube.com/results?search_query=" + quote(query)]
             elif source == "rutube":
-                url = "https://rutube.ru/api/search/video/?format=json&query=" + quote(query)
+                urls = ["https://rutube.ru/api/search/video/?format=json&query=" + quote(query)]
             elif source == "vk":
-                url = "https://vk.com/video/search?q=" + quote(query)
+                urls = [
+                    "https://vkvideo.ru/video?q=" + quote(query),
+                    "https://vk.com/video?section=search&q=" + quote(query),
+                ]
             else:
                 continue
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=9) as response:
-                body = response.read(2_500_000).decode("utf-8", "replace")
-            found = []
+            for url in urls:
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=8) as response:
+                        bodies.append(response.read(3_000_000).decode("utf-8", "replace"))
+                    if source != "vk" or bodies[-1]:
+                        # One good page is usually enough; VK gets a fallback if no IDs are found below.
+                        if source != "vk":
+                            break
+                except Exception as exc:
+                    log.info("video search provider %s endpoint failed: %s", source, exc)
+
             if source == "youtube":
-                m = re.search(r"ytInitialData\s*=\s*(\{.+?\})\s*;\s*</script>", body, re.S)
-                if m:
-                    data = jsonlib.loads(m.group(1))
+                for body in bodies:
+                    data = _youtube_initial_data(body)
+                    if not data:
+                        continue
                     def walk(obj):
                         if isinstance(obj, dict):
-                            if isinstance(obj.get("videoRenderer"), dict): yield obj["videoRenderer"]
-                            for v in obj.values(): yield from walk(v)
+                            renderer = obj.get("videoRenderer")
+                            if isinstance(renderer, dict):
+                                yield renderer
+                            for value in obj.values():
+                                yield from walk(value)
                         elif isinstance(obj, list):
-                            for v in obj: yield from walk(v)
-                    for v in walk(data):
-                        vid = v.get("videoId", "")
-                        title = "".join(x.get("text", "") for x in (v.get("title") or {}).get("runs", []))
-                        if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid): found.append((f"https://www.youtube.com/watch?v={vid}", title or "YouTube видео"))
+                            for value in obj:
+                                yield from walk(value)
+                    for video in walk(data):
+                        vid = str(video.get("videoId") or "")
+                        title_obj = video.get("title") or {}
+                        title = "".join(part.get("text", "") for part in title_obj.get("runs", []) if isinstance(part, dict))
+                        if not title:
+                            title = title_obj.get("simpleText", "") if isinstance(title_obj, dict) else ""
+                        if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                            add(source, f"https://www.youtube.com/watch?v={vid}", title or "YouTube видео")
             elif source == "rutube":
-                try:
-                    data = jsonlib.loads(body); items = data.get("results") or data.get("items") or []
-                    for item in items:
-                        hid = str(item.get("id") or ""); title = str(item.get("title") or "Rutube видео")
-                        if re.fullmatch(r"[a-f0-9]{32}", hid): found.append((f"https://rutube.ru/video/{hid}/", title))
-                except Exception: pass
-            else:
-                for oid, vid in re.findall(r"video(-?\d+)_(\d+)", body):
-                    found.append((f"https://vk.com/video{oid}_{vid}", f"VK Видео {oid}_{vid}"))
-            for link, title in found:
-                if link not in seen:
-                    seen.add(link); results.append({"url": link, "title": html.unescape(re.sub(r"<[^>]+>", "", title))[:180], "platform": source})
+                for body in bodies:
+                    try:
+                        data = jsonlib.loads(body)
+                        items = data.get("results") or data.get("items") or data.get("data") or []
+                        for item in items:
+                            if not isinstance(item, dict):
+                                continue
+                            vid = str(item.get("id") or item.get("video_id") or "")
+                            title = str(item.get("title") or item.get("name") or "Rutube видео")
+                            if re.fullmatch(r"[a-fA-F0-9-]{32,36}", vid):
+                                add(source, f"https://rutube.ru/video/{vid}/", title)
+                    except Exception:
+                        continue
+            elif source == "vk":
+                for body in bodies:
+                    # Search pages expose video identifiers in links and embedded JSON.
+                    patterns = [
+                        r"(?:https?:\\?/\\?/)?(?:www\\.)?(?:vkvideo\\.ru|vk\\.com)/(?:video)?(-?\d+_\d+)",
+                        r"video(-?\d+_\d+)",
+                    ]
+                    ids = []
+                    for pattern in patterns:
+                        ids.extend(re.findall(pattern, body))
+                    # Pair an identifier with nearby title text when available.
+                    for video_id in ids:
+                        escaped_id = re.escape(video_id)
+                        title = ""
+                        nearby = re.search(r"(.{0,500})" + escaped_id + r"(.{0,500})", body, re.S)
+                        if nearby:
+                            chunk = nearby.group(1) + " " + nearby.group(2)
+                            candidates = re.findall(r'"(?:title|name)"\s*:\s*"((?:\\.|[^"\\]){3,180})"', chunk)
+                            if candidates:
+                                title = candidates[-1]
+                                try:
+                                    title = jsonlib.loads('"' + title + '"')
+                                except Exception:
+                                    pass
+                        add(source, f"https://vk.com/video{video_id}", title or f"VK Видео {video_id}")
         except Exception as exc:
             log.info("video search provider %s failed: %s", source, exc)
-    # round-robin-ish provider order already retained; cap to 10
-    return results[:10]
+
+    # Rank by title match, then interleave providers to avoid one source dominating.
+    collected.sort(key=lambda item: item["_score"], reverse=True)
+    selected, counts = [], {source: 0 for source in sources}
+    for item in collected:
+        if len(selected) >= 10:
+            break
+        if counts.get(item["platform"], 0) >= 5:
+            continue
+        selected.append(item)
+        counts[item["platform"]] = counts.get(item["platform"], 0) + 1
+    for item in selected:
+        item.pop("_score", None)
+    return selected
 
 
 async def process_request(path, request_headers=None):
@@ -152,7 +286,7 @@ async def handler(ws, path=None):
                     old_room = rooms[room_id]
                     old_room["clients"].remove(ws)
                     old_room.get("participants", {}).pop(ws, None)
-                    await broadcast(room_id, {"type": "user_left", "name": name, "participants": len(old_room["clients"])})
+                    await broadcast(room_id, {"type": "user_left", "name": name, "participants": len(old_room["clients"]), "names": participant_names(old_room)})
                 room_id = requested_room
                 name = str(data.get("name") or "Гость")[:50]
                 cleanup_empty_rooms()
@@ -183,21 +317,21 @@ async def handler(ws, path=None):
                     seeded = True
                 if is_new_client:
                     room["clients"].append(ws)
-                await ws.send(json.dumps({"type": "init", "state": room["state"], "participants": len(room["clients"]), "names": [item["name"] for item in room["participants"].values()], "messages": room.get("messages", [])}, ensure_ascii=False))
+                await ws.send(json.dumps({"type": "init", "state": room["state"], "participants": len(room["clients"]), "names": participant_names(room), "messages": room.get("messages", [])}, ensure_ascii=False))
                 if seeded:
                     await broadcast(room_id, {
                         "type": "video_changed",
                         "video": {"url": room["state"]["video_url"], "platform": room["state"]["platform"],
                                   "start_time": room["state"]["current_time"], "auto_play": False},
                         "state": room["state"], "changed_by": name,
-                        "participants": len(room["clients"]),
+                        "participants": len(room["clients"]), "names": participant_names(room),
                     }, exclude=ws)
                 if is_new_client:
-                    await broadcast(room_id, {"type": "user_joined", "name": name, "participants": len(room["clients"])}, exclude=ws)
+                    await broadcast(room_id, {"type": "user_joined", "name": name, "participants": len(room["clients"]), "names": participant_names(room)}, exclude=ws)
                 log.info("join room=%s name=%s count=%d", room_id, name, len(room["clients"]))
             elif kind == "ping":
                 room = rooms.get(room_id) if room_id else None
-                await ws.send(json.dumps({"type": "pong", "time": time.time(), "participants": len(room["clients"]) if room else 0}))
+                await ws.send(json.dumps({"type": "pong", "time": time.time(), "participants": len(room["clients"]) if room else 0, "names": participant_names(room) if room else []}))
             elif not room_id:
                 await ws.send(json.dumps({"type": "error", "message": "join_first"}))
             elif kind == "update_state":
@@ -221,7 +355,7 @@ async def handler(ws, path=None):
                         pass
                 room["state"]["last_update"] = time.time()
                 # Рассылаем ВСЕМ включая отправителя для гарантии синхронизации
-                await broadcast(room_id, {"type": "state_updated", "state": room["state"], "updated_by": name, "participants": len(room["clients"])})
+                await broadcast(room_id, {"type": "state_updated", "state": room["state"], "updated_by": name, "participants": len(room["clients"]), "names": participant_names(room)})
             elif kind == "change_video":
                 # Менять видео может любой участник комнаты, не только создатель.
                 room = rooms.get(room_id)
@@ -262,7 +396,7 @@ async def handler(ws, path=None):
                     "video": {"url": video_url, "platform": video_platform, "start_time": start_time, "auto_play": auto_play},
                     "state": room["state"],
                     "changed_by": name,
-                    "participants": len(room["clients"]),
+                    "participants": len(room["clients"]), "names": participant_names(room),
                 })
             elif kind == "chat_message":
                 msg = data.get("message") if isinstance(data.get("message"), dict) else {}
@@ -286,7 +420,7 @@ async def handler(ws, path=None):
                 clients.remove(ws)
             rooms[room_id].get("participants", {}).pop(ws, None)
             count = len(clients)
-            await broadcast(room_id, {"type": "user_left", "name": name, "participants": count})
+            await broadcast(room_id, {"type": "user_left", "name": name, "participants": count, "names": participant_names(rooms[room_id])})
             if not count:
                 rooms[room_id]["empty_since"] = time.time()
 

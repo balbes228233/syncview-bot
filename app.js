@@ -32,6 +32,10 @@
     ws: null,
     player: null,
     playerReady: false,
+    playerStatus: 'idle', // idle | loading | ready | failed
+    loadSeq: 0,
+    loaded: null,
+    pendingRemote: null,
     playing: false,
     position: 0,
     duration: 0,
@@ -192,18 +196,26 @@
   }
 
   function generateRoomKey() {
-    return Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    return 'room_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
 
   // Participants & Connection UI
-  function updateParticipantsUI(count) {
-    const num = Number(count) || 1;
+  function updateParticipantsUI(count, names) {
+    const num = Math.max(1, Number(count) || 1);
     state.participants = num;
     const txt = num === 1 ? 'вы один' : `${num} участн.`;
     const fullTxt = num === 1 ? 'Вы один' : `${num} участника`;
+    const roster = Array.isArray(names) ? names.filter(Boolean).slice(0, 50) : [];
+    const title = roster.length ? `В комнате (${num}):\n${roster.join('\n')}` : fullTxt;
 
-    if ($('participantsText')) $('participantsText').textContent = fullTxt;
-    if ($('chatCountBadge')) $('chatCountBadge').textContent = txt;
+    if ($('participantsText')) {
+      $('participantsText').textContent = fullTxt;
+      $('participantsText').title = title;
+    }
+    if ($('chatCountBadge')) {
+      $('chatCountBadge').textContent = txt;
+      $('chatCountBadge').title = title;
+    }
   }
 
   function setConnectionStatus(connected) {
@@ -275,77 +287,142 @@
   }
 
   // Player Lifecycle & Controls
-  async function loadVideo(url, platform, startTime = 0, autoPlay = false) {
+  const PLAYER_READY_TIMEOUT_MS = 20000;
+  const PLAYER_AUTO_RETRIES = 1;
+
+  function showOverlay(label, sub) {
+    const overlay = $('stageOverlay');
+    if ($('overlayLabel') && label !== undefined) $('overlayLabel').textContent = label;
+    if ($('overlaySub') && sub !== undefined) $('overlaySub').textContent = sub;
+    if (overlay) overlay.classList.remove('hidden');
+  }
+
+  function hideOverlay() {
+    const overlay = $('stageOverlay');
+    if (overlay) overlay.classList.add('hidden');
+  }
+
+  // Same video even if the URL is written differently (youtu.be vs youtube.com/watch ...)
+  function sameVideo(urlA, platformA, urlB, platformB) {
+    if (!urlA || !urlB) return false;
+    if (urlA === urlB) return true;
+    if (platformA !== platformB) return false;
+    const idA = SyncViewPlayers.videoId(platformA, urlA);
+    return Boolean(idA) && idA === SyncViewPlayers.videoId(platformB, urlB);
+  }
+
+  function failLoad(message) {
+    state.playerStatus = 'failed';
+    showOverlay('Не удалось загрузить плеер', `${message || 'Плеер не отвечает.'} Нажмите, чтобы повторить.`);
+  }
+
+  async function loadVideo(url, platform, startTime = 0, autoPlay = false, options = {}) {
     unlockAudioPlayback();
     const mount = $('playerMount');
     if (!mount) return;
+
+    // The same video is already loading/loaded (echo of our own change_video, join init, ...):
+    // do not tear the player down and start over.
+    if (!options.force && state.player && state.playerStatus !== 'failed' && state.loaded &&
+        sameVideo(url, platform, state.loaded.url, state.loaded.platform)) {
+      if (state.playerReady) {
+        applyRemotePlayback({is_playing: !!autoPlay, current_time: Number(startTime) || 0}, false);
+      }
+      return;
+    }
+
+    const seq = ++state.loadSeq;
+    const isCurrent = () => seq === state.loadSeq;
+    const attempt = options.attempt || 0;
 
     state.video = url;
     state.platform = platform;
     state.start = Number(startTime) || 0;
     state.position = state.start;
     state.playerReady = false;
+    state.playerStatus = 'loading';
+    state.loaded = {url, platform};
+    state.pendingRemote = null;
 
-    // Destroy previous adapter if existing
-    if (state.player && typeof state.player.destroy === 'function') {
-      try { state.player.destroy(); } catch (_) {}
+    // Destroy the previous player before the new one is created
+    const old = state.player;
+    state.player = null;
+    if (old && typeof old.destroy === 'function') {
+      try { old.destroy(); } catch (_) {}
     }
     mount.replaceChildren();
+    showOverlay('Загружаем плеер...', url);
 
-    // Update Stage Overlay Label
-    const overlay = $('stageOverlay');
-    const overlayLabel = $('overlayLabel');
-    const overlaySub = $('overlaySub');
-    if (overlayLabel) overlayLabel.textContent = 'Загружаем плеер...';
-    if (overlaySub) overlaySub.textContent = url;
-    if (overlay) overlay.classList.remove('hidden');
+    const player = new SyncViewPlayers.SyncPlayer({
+      container: mount,
+      videoUrl: url,
+      url: url,
+      platform: platform,
+      start: state.start,
+      startTime: state.start,
+      readyTimeout: PLAYER_READY_TIMEOUT_MS,
+      onReady: () => {
+        if (!isCurrent()) return;
+        state.playerReady = true;
+        state.playerStatus = 'ready';
+        try { state.duration = player.getDuration(); } catch (_) {}
+        updateTimelineUI();
+        hideOverlay();
 
-    try {
-      state.player = await SyncViewPlayers.create({
-        container: mount,
-        videoUrl: url,
-        url: url,
-        platform: platform,
-        start: state.start,
-        startTime: state.start,
-        onReady: () => {
-          state.playerReady = true;
-          state.duration = state.player.getDuration();
-          updateTimelineUI();
-          if (overlay) overlay.classList.add('hidden');
-
-          if (autoPlay) {
-            playCurrentVideo(true);
-          } else {
-            setPlayingStateUI(false);
-          }
-        },
-        onTime: (pos, dur) => {
-          if (!state.seeking) {
-            state.position = Number(pos) || 0;
-            if (Number(dur) > 0) state.duration = Number(dur);
-            updateTimelineUI();
-          }
-        },
-        onUserState: (s) => {
-          if (Date.now() < state.suppressUntil) return;
-          const isPlaying = !!s.playing;
-          state.playing = isPlaying;
-          setPlayingStateUI(isPlaying);
-          sendStateUpdate(isPlaying, s.position !== undefined ? s.position : state.position);
-        },
-        onError: (err) => {
-          console.error('[SyncView Player Error]', err);
-          toast(err && err.message ? err.message : 'Ошибка загрузки видео');
-          if (overlay) overlay.classList.remove('hidden');
-          if (overlayLabel) overlayLabel.textContent = 'Нажмите, чтобы включить';
+        const pending = state.pendingRemote;
+        state.pendingRemote = null;
+        if (pending) {
+          // State of the room that arrived while the player was still loading
+          applyRemotePlayback(pending, true);
+        } else if (autoPlay) {
+          playCurrentVideo(true);
+        } else {
+          setPlayingStateUI(false);
         }
-      });
-    } catch (error) {
-      console.error('[SyncView Create Error]', error);
-      toast(error && error.message ? error.message : 'Не удалось открыть плеер');
-      if (overlayLabel) overlayLabel.textContent = 'Ошибка загрузки';
-    }
+      },
+      onTime: (pos, dur) => {
+        if (!isCurrent()) return;
+        if (!state.seeking) {
+          state.position = Number(pos) || 0;
+          if (Number(dur) > 0) state.duration = Number(dur);
+          updateTimelineUI();
+        }
+      },
+      onUserState: (s) => {
+        if (!isCurrent()) return;
+        if (Date.now() < state.suppressUntil) return;
+        const isPlaying = !!s.playing;
+        state.playing = isPlaying;
+        setPlayingStateUI(isPlaying);
+        sendStateUpdate(isPlaying, s.position !== undefined ? s.position : state.position);
+      },
+      onTimeout: () => {
+        if (!isCurrent()) return;
+        if (attempt < PLAYER_AUTO_RETRIES) {
+          // One automatic retry with a fresh player
+          console.warn('[SyncView] player did not become ready, retrying');
+          loadVideo(url, platform, startTime, autoPlay, {force: true, attempt: attempt + 1});
+        } else {
+          toast('Плеер долго не отвечает. Нажмите на экран, чтобы повторить.');
+          failLoad('Плеер долго не отвечает.');
+        }
+      },
+      onError: (message) => {
+        if (!isCurrent()) return;
+        console.error('[SyncView Player Error]', message);
+        toast(message || 'Ошибка загрузки видео');
+        if (state.playerReady) {
+          // Runtime problem (e.g. autoplay blocked): ask for a tap
+          showOverlay('Нажмите, чтобы включить', message || '');
+        } else {
+          failLoad(message);
+        }
+      }
+    });
+
+    // Assign right away so callbacks and destroy() always see the current player
+    state.player = player;
+    await player.init();
   }
 
   async function playCurrentVideo(fromUser = false) {
@@ -355,6 +432,7 @@
       await state.player.play();
       state.playing = true;
       setPlayingStateUI(true);
+      if (state.playerReady) hideOverlay();
       if (fromUser) {
         sendStateUpdate(true, state.position);
       }
@@ -380,8 +458,22 @@
   function togglePlayPause() {
     unlockAudioPlayback();
     if (!state.player || !state.playerReady) {
-      // If user provided a link in the input, activate it directly!
+      // A new link typed into the input wins
       const raw = $('videoUrlInput').value.trim();
+      const parsed = raw ? parseVideoUrl(raw) : null;
+      if (parsed && !sameVideo(parsed.url, parsed.platform, state.video, state.platform)) {
+        handleUserSubmitVideo(raw, true);
+        return;
+      }
+      if (state.playerStatus === 'loading') {
+        toast('Плеер ещё загружается...');
+        return;
+      }
+      // Failed or never started: retry the current video locally (not broadcast to the room)
+      if (state.video && state.platform) {
+        loadVideo(state.video, state.platform, state.start, true, {force: true});
+        return;
+      }
       if (raw) {
         handleUserSubmitVideo(raw, true);
         return;
@@ -540,10 +632,10 @@
     const kind = msg.type;
 
     if (kind === 'init') {
-      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
+      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
       const remoteState = msg.state || {};
 
-      if (remoteState.video_url && remoteState.video_url !== state.video) {
+      if (remoteState.video_url && !sameVideo(remoteState.video_url, remoteState.platform || state.platform, state.video, state.platform)) {
         state.video = remoteState.video_url;
         state.platform = remoteState.platform || state.platform;
         state.start = Number(remoteState.current_time) || 0;
@@ -558,10 +650,10 @@
         renderChatMessages(msg.messages);
       }
     } else if (kind === 'state_updated') {
-      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
+      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
       applyRemotePlayback(msg.state, false);
     } else if (kind === 'video_changed') {
-      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
+      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
       const v = msg.video || {};
       if (v.url && v.platform) {
         state.video = v.url;
@@ -573,19 +665,19 @@
         loadVideo(v.url, v.platform, state.start, !!v.auto_play);
       }
     } else if (kind === 'user_joined') {
-      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
+      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
       if (msg.name !== state.name) {
         appendChatSystem(`${msg.name} вошёл в комнату`);
         toast(`${msg.name} вошёл в комнату`);
       }
     } else if (kind === 'user_left') {
-      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
+      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
       appendChatSystem(`${msg.name} вышел`);
     } else if (kind === 'new_message') {
       const item = msg.message || {};
       appendChatMessage(item.text, item.author || msg.author, false, item.time);
     } else if (kind === 'pong') {
-      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants);
+      if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
     } else if (kind === 'error') {
       if (msg.message === 'permission_denied') {
         toast('Только создатель комнаты может менять видео');
@@ -596,18 +688,27 @@
   }
 
   function applyRemotePlayback(remote, force) {
-    if (!remote || !state.player || !state.playerReady) return;
-    const targetPos = Number(remote.current_time) || 0;
+    if (!remote) return;
+    if (!state.player || !state.playerReady) {
+      // Player is still loading: keep the latest room state and apply it on ready
+      if (state.player && state.playerStatus === 'loading') state.pendingRemote = remote;
+      return;
+    }
+    let targetPos = Number(remote.current_time) || 0;
     const shouldPlay = !!remote.is_playing;
+    // Server timestamps let late packets account for time spent in transit.
+    if (shouldPlay && Number.isFinite(Number(remote.last_update))) {
+      const age = Math.max(0, Math.min(5, Date.now() / 1000 - Number(remote.last_update)));
+      targetPos += age;
+    }
     const delta = Math.abs(state.position - targetPos);
 
-    // Плавная синхронизация: если рассинхрон > 3 сек — резкий скачок, иначе игнорируем (ждём следующего обновления)
-    if (force || delta > 3.0) {
-      state.suppressUntil = Date.now() + 1500;
+    // Correct drift regularly but avoid tiny seeks that make playback feel jumpy.
+    if (force || (!state.seeking && delta > 1.25)) {
+      state.suppressUntil = Date.now() + 900;
       state.player.seek(targetPos);
       state.position = targetPos;
       updateTimelineUI();
-      toast('Синхронизация с комнатой');
     }
 
     if (shouldPlay !== state.playing) {
@@ -727,110 +828,6 @@
     }
   }
 
-  function setPickerTab(tab) {
-    ['search', 'allSearch', 'link'].forEach(name => {
-      const active = name === tab;
-      $(name + 'Tab').classList.toggle('active', active);
-      $(name + 'Panel').hidden = !active;
-    });
-  }
-
-  async function searchEverywhere() {
-    const query = $('allSearchInput').value.trim();
-    if (!query) { toast('Напиши название видео'); return; }
-    const selected = [...document.querySelectorAll('.search-source-option:checked')].map(el => el.value);
-    const provider = $('searchAllSources').checked ? ['youtube','vk','rutube','dailymotion','vimeo'] : selected;
-    if (!provider.length) { toast('Выбери хотя бы одну платформу'); return; }
-    const results = $('allSearchResults');
-    const button = $('allSearchBtn');
-    button.disabled = true; button.textContent = 'Ищем…';
-    results.innerHTML = '<div class="search-empty">Ищем на выбранных платформах…</div>';
-    try {
-      const platforms = provider;
-      results.replaceChildren();
-      if (platforms.includes('youtube')) {
-        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {headers: {'Accept':'application/json'}});
-        if (!response.ok) throw new Error('Поиск YouTube временно недоступен.');
-        const data = await response.json();
-        (data.results || []).forEach(item => {
-          const card = document.createElement('button'); card.type = 'button'; card.className = 'search-result';
-          const img = document.createElement('img'); img.src = item.thumbnail || ''; img.alt = ''; img.loading = 'lazy';
-          const copy = document.createElement('span'); copy.className = 'search-result-copy';
-          const title = document.createElement('span'); title.className = 'search-result-title'; title.textContent = item.title || 'Видео';
-          const meta = document.createElement('span'); meta.className = 'search-result-meta'; meta.textContent = `YouTube · ${[item.channel, item.duration].filter(Boolean).join(' · ')}`;
-          copy.append(title, meta); card.append(img, copy);
-          card.addEventListener('click', () => {
-            const url = `https://www.youtube.com/watch?v=${encodeURIComponent(item.id)}`;
-            $('videoUrlInput').value = url; toggleClearUrlBtn(); handleUserSubmitVideo(url, true);
-          });
-          results.append(card);
-        });
-      }
-      const external = {
-        vk: {name:'VK Видео', url:`https://vk.com/video?q=${encodeURIComponent(query)}`},
-        rutube: {name:'Rutube', url:`https://rutube.ru/search/?query=${encodeURIComponent(query)}`},
-        dailymotion: {name:'Dailymotion', url:`https://www.dailymotion.com/search/${encodeURIComponent(query)}/videos`},
-        vimeo: {name:'Vimeo', url:`https://vimeo.com/search?q=${encodeURIComponent(query)}`}
-      };
-      Object.keys(external).filter(key => platforms.includes(key)).forEach(key => {
-        const item = external[key];
-        const card = document.createElement('button'); card.type = 'button'; card.className = 'search-result';
-        const img = document.createElement('img'); img.src = key === 'vk' ? 'https://vk.com/images/video/thumb_placeholder.png' : 'https://rutube.ru/static/img/logo.png'; img.alt = item.name;
-        const copy = document.createElement('span'); copy.className = 'search-result-copy';
-        const title = document.createElement('span'); title.className = 'search-result-title'; title.textContent = `Искать «${query}» на ${item.name}`;
-        const meta = document.createElement('span'); meta.className = 'search-result-meta'; meta.textContent = 'Откроется поиск платформы; найденное видео можно добавить по ссылке';
-        copy.append(title, meta); card.append(img, copy); card.addEventListener('click', () => window.open(item.url, '_blank', 'noopener'));
-        results.append(card);
-      });
-      if (!results.children.length) results.innerHTML = '<div class="search-empty">Ничего не найдено. Попробуй другое название.</div>';
-    } catch (error) {
-      results.innerHTML = ''; const msg = document.createElement('div'); msg.className = 'search-empty'; msg.textContent = error.message || 'Ошибка поиска'; results.append(msg);
-    } finally { button.disabled = false; button.textContent = 'Найти'; }
-  }
-
-  async function searchVideos() {
-    const query = $('videoSearchInput').value.trim();
-    if (!query) { toast('Напиши, что ищем'); return; }
-    const results = $('videoSearchResults');
-    const button = $('videoSearchBtn');
-    button.disabled = true;
-    button.textContent = 'Ищем…';
-    results.innerHTML = '<div class="search-empty">Ищем видео…</div>';
-    try {
-      const endpoint = `/api/search?q=${encodeURIComponent(query)}`;
-      const response = await fetch(endpoint, {headers: {'Accept': 'application/json'}});
-      if (!response.ok) throw new Error('Поиск временно недоступен. Попробуй вставить ссылку.');
-      const data = await response.json();
-      if (!Array.isArray(data.results) || !data.results.length) {
-        results.innerHTML = '<div class="search-empty">Ничего не найдено. Попробуй другой запрос.</div>';
-        return;
-      }
-      results.replaceChildren();
-      data.results.forEach(item => {
-        const card = document.createElement('button');
-        card.type = 'button'; card.className = 'search-result';
-        const thumb = document.createElement('img'); thumb.src = item.thumbnail || ''; thumb.alt = ''; thumb.loading = 'lazy';
-        const copy = document.createElement('span'); copy.className = 'search-result-copy';
-        const title = document.createElement('span'); title.className = 'search-result-title'; title.textContent = item.title || 'Видео';
-        const meta = document.createElement('span'); meta.className = 'search-result-meta'; meta.textContent = [item.channel, item.duration].filter(Boolean).join(' · ');
-        copy.append(title, meta); card.append(thumb, copy);
-        card.addEventListener('click', () => {
-          const url = `https://www.youtube.com/watch?v=${encodeURIComponent(item.id)}`;
-          $('videoUrlInput').value = url;
-          toggleClearUrlBtn();
-          handleUserSubmitVideo(url, true);
-        });
-        results.append(card);
-      });
-    } catch (error) {
-      results.innerHTML = '';
-      const message = document.createElement('div'); message.className = 'search-empty'; message.textContent = error.message || 'Ошибка поиска'; results.append(message);
-    } finally {
-      button.disabled = false;
-      button.textContent = 'Найти';
-    }
-  }
-
   function toggleClearUrlBtn() {
     const inp = $('videoUrlInput');
     const btn = $('clearUrlBtn');
@@ -839,18 +836,21 @@
     }
   }
 
-  // Invite link generation
-  // Telegram allows at most 64 chars of [A-Za-z0-9_-] in a start payload.
-  // Mini App room keys look like "room_mxerauqd_yo31", so strip the leading
-  // "room_" and tag the payload once with "roomid_".
+  // Invite links open the Mini App directly in the EXISTING room.
+  // The payload format matches decodeStartParam() above. Do not include video
+  // data here: the active room's WebSocket state is authoritative for everyone.
   function buildInvitePayload(roomKey) {
-    const key = String(roomKey || 'main').trim().replace(/^room_/, '');
-    const safe = key.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-    return 'roomid_' + (safe || 'main');
+    const key = normalizeRoomKey(roomKey);
+    const json = JSON.stringify({ r: key || 'main' });
+    const bytes = new TextEncoder().encode(json);
+    let binary = '';
+    bytes.forEach(byte => { binary += String.fromCharCode(byte); });
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
   }
 
   function buildInviteLink() {
-    return `https://t.me/${botUsername}?start=${buildInvitePayload(state.room)}`;
+    const payload = buildInvitePayload(state.room);
+    return `https://t.me/${botUsername}?startapp=${payload}`;
   }
 
   async function copyInviteLink() {
@@ -874,6 +874,69 @@
     }
   }
 
+
+  // Collapsible multi-source search panel. The shortcut remains available in the header.
+  const searchCard = $('videoSearchCard');
+  const setSearchOpen = (open) => {
+    if (!searchCard) return;
+    searchCard.classList.toggle('is-collapsed', !open);
+    const toggle = $('searchToggleBtn');
+    if (toggle) toggle.setAttribute('aria-expanded', String(!!open));
+    if (open) setTimeout(() => $('videoSearchQuery')?.focus({preventScroll:true}), 80);
+  };
+  $('videoSearchClose')?.addEventListener('click', () => setSearchOpen(false));
+  $('searchToggleBtn')?.addEventListener('click', () => setSearchOpen(searchCard?.classList.contains('is-collapsed')));
+
+  // Search results come from the Render relay. Ignore stale responses if the user searches again.
+  const searchForm = $('videoSearchForm');
+  let activeSearchController = null;
+  if (searchForm) searchForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const query = $('videoSearchQuery').value.trim().replace(/\s+/g, ' ');
+    const sources = Array.from(document.querySelectorAll('input[name="videoSource"]:checked')).map(el => el.value);
+    const status = $('videoSearchStatus');
+    const resultsEl = $('videoSearchResults');
+    if (!query) { status.textContent = 'Введите название или тему видео.'; $('videoSearchQuery').focus(); return; }
+    if (!sources.length) { status.textContent = 'Выберите хотя бы один источник.'; return; }
+    activeSearchController?.abort();
+    activeSearchController = new AbortController();
+    status.textContent = 'Ищем и сортируем подходящие видео…';
+    resultsEl.replaceChildren();
+    $('videoSearchSubmit').disabled = true;
+    try {
+      const endpoint = `${wsUrl.replace(/^ws/, 'http')}/api/video-search?q=${encodeURIComponent(query)}&sources=${encodeURIComponent(sources.join(','))}`;
+      const response = await fetch(endpoint, {headers:{'Accept':'application/json'}, signal:activeSearchController.signal, cache:'no-store'});
+      if (!response.ok) throw new Error('search_http_' + response.status);
+      const payload = await response.json();
+      const results = Array.isArray(payload.results) ? payload.results.slice(0, 10) : [];
+      if (!results.length) { status.textContent = 'Ничего не найдено. Попробуйте более короткий запрос или другие источники.'; return; }
+      status.textContent = `Найдено: ${results.length}. Выбор видео запустит его у участников комнаты.`;
+      const labels = {youtube:'YouTube',vk:'VK Видео',rutube:'Rutube'};
+      results.forEach((item, index) => {
+        if (!item.url || !['youtube','vk','rutube'].includes(item.platform)) return;
+        const row = document.createElement('article'); row.className = 'video-result';
+        const info = document.createElement('div'); info.className = 'video-result-info';
+        const title = document.createElement('div'); title.className = 'video-result-name'; title.textContent = item.title || 'Видео без названия';
+        const source = document.createElement('div'); source.className = 'video-result-source'; source.textContent = `${labels[item.platform] || item.platform}${item.relevance ? ` · совпадение ${item.relevance}%` : ''}`;
+        info.append(title, source);
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Смотреть';
+        button.addEventListener('click', () => {
+          $('videoUrlInput').value = item.url;
+          toggleClearUrlBtn();
+          handleUserSubmitVideo(item.url, true);
+          document.getElementById('stageCard')?.scrollIntoView({behavior:'smooth',block:'center'});
+        });
+        row.append(info, button); resultsEl.append(row);
+      });
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      console.warn('Video search failed', error);
+      status.textContent = 'Поиск временно недоступен. Проверьте соединение и попробуйте ещё раз.';
+    } finally {
+      $('videoSearchSubmit').disabled = false;
+    }
+  });
+
   // Setup Event Listeners
   function attachListeners() {
     // Top Bar & Menu
@@ -895,17 +958,6 @@
     // Invite Buttons
     $('inviteBtn').addEventListener('click', copyInviteLink);
     $('modalInviteBtn').addEventListener('click', copyInviteLink);
-
-    // Search / link picker
-    $('searchTab').addEventListener('click', () => setPickerTab('search'));
-    $('allSearchTab').addEventListener('click', () => setPickerTab('allSearch'));
-    $('linkTab').addEventListener('click', () => setPickerTab('link'));
-    $('allSearchBtn').addEventListener('click', searchEverywhere);
-    $('searchAllSources').addEventListener('change', e => { document.querySelectorAll('.search-source-option').forEach(el => { el.checked = e.target.checked; }); });
-    document.querySelectorAll('.search-source-option').forEach(el => el.addEventListener('change', () => { const options = [...document.querySelectorAll('.search-source-option')]; $('searchAllSources').checked = options.every(item => item.checked); }));
-    $('allSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchEverywhere(); } });
-    $('videoSearchBtn').addEventListener('click', searchVideos);
-    $('videoSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchVideos(); } });
 
     // URL Input Bar
     const urlInput = $('videoUrlInput');
@@ -1002,9 +1054,9 @@
           updateTimelineUI();
         }
 
-        // Heartbeat state broadcast every 0.5 seconds when playing for real-time sync
+        // Playback heartbeat every second; remote clients compensate using the server timestamp
         if (state.playing && state.ws && state.ws.readyState === WebSocket.OPEN) {
-          if (Date.now() - state.lastStateSentAt > 500) {
+          if (Date.now() - state.lastStateSentAt > 1000) {
             state.lastStateSentAt = Date.now();
             sendStateUpdate(true, state.position);
           }
@@ -1054,8 +1106,17 @@
     
     if ($('roomLabel')) $('roomLabel').textContent = `Комната #${state.room.slice(-5)}`;
 
+    // Video URL without platform: work it out from the URL
+    if (state.video && !state.platform) {
+      const parsedStart = parseVideoUrl(state.video);
+      if (parsedStart) {
+        state.platform = parsedStart.platform;
+        state.video = parsedStart.url;
+      }
+    }
+
     // If video params are in URL, load immediately
-    if (state.video) {
+    if (state.video && state.platform) {
       $('videoUrlInput').value = state.video;
       toggleClearUrlBtn();
       loadVideo(state.video, state.platform, state.start, false);
