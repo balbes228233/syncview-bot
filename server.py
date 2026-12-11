@@ -5,46 +5,20 @@ import asyncio
 import json
 import logging
 import math
-import mimetypes
 import os
 import time
-from pathlib import Path
+import re
+import html
+import json as jsonlib
+import urllib.request
+from urllib.parse import urlparse, parse_qs, quote
 from http import HTTPStatus
-from urllib.parse import urlparse, parse_qs
-
 import websockets
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("syncview.server")
 rooms = {}
 EMPTY_ROOM_TTL = 6 * 60 * 60
-WEBAPP_DIR = Path(__file__).resolve().parent / "webapp"
-
-
-def _search_youtube(query):
-    """Search public YouTube results via yt-dlp; no API key required."""
-    import yt_dlp
-    options = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": True,
-               "default_search": "ytsearch8", "socket_timeout": 12}
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info("ytsearch8:" + query, download=False)
-    output = []
-    for item in (info or {}).get("entries", [])[:8]:
-        if not item:
-            continue
-        video_id = item.get("id")
-        if not video_id:
-            continue
-        duration = item.get("duration")
-        duration_text = ""
-        if duration:
-            duration = int(duration)
-            duration_text = f"{duration // 60}:{duration % 60:02d}"
-        output.append({"id": video_id, "title": item.get("title") or "Видео",
-                       "channel": item.get("channel") or item.get("uploader") or "YouTube",
-                       "duration": duration_text,
-                       "thumbnail": item.get("thumbnail") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"})
-    return output
 
 
 def _seconds(value, default=0.0):
@@ -73,51 +47,84 @@ def _get_path(request):
     return getattr(request, "path", "/")
 
 
+
+def _video_search(query, sources):
+    """Best-effort multi-provider public search; each provider is isolated."""
+    results, seen = [], set()
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36", "Accept-Language": "ru,en;q=0.8"}
+    for source in sources:
+        try:
+            if source == "youtube":
+                url = "https://www.youtube.com/results?search_query=" + quote(query)
+            elif source == "rutube":
+                url = "https://rutube.ru/api/search/video/?format=json&query=" + quote(query)
+            elif source == "vk":
+                url = "https://vk.com/video/search?q=" + quote(query)
+            else:
+                continue
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=9) as response:
+                body = response.read(2_500_000).decode("utf-8", "replace")
+            found = []
+            if source == "youtube":
+                m = re.search(r"ytInitialData\s*=\s*(\{.+?\})\s*;\s*</script>", body, re.S)
+                if m:
+                    data = jsonlib.loads(m.group(1))
+                    def walk(obj):
+                        if isinstance(obj, dict):
+                            if isinstance(obj.get("videoRenderer"), dict): yield obj["videoRenderer"]
+                            for v in obj.values(): yield from walk(v)
+                        elif isinstance(obj, list):
+                            for v in obj: yield from walk(v)
+                    for v in walk(data):
+                        vid = v.get("videoId", "")
+                        title = "".join(x.get("text", "") for x in (v.get("title") or {}).get("runs", []))
+                        if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid): found.append((f"https://www.youtube.com/watch?v={vid}", title or "YouTube видео"))
+            elif source == "rutube":
+                try:
+                    data = jsonlib.loads(body); items = data.get("results") or data.get("items") or []
+                    for item in items:
+                        hid = str(item.get("id") or ""); title = str(item.get("title") or "Rutube видео")
+                        if re.fullmatch(r"[a-f0-9]{32}", hid): found.append((f"https://rutube.ru/video/{hid}/", title))
+                except Exception: pass
+            else:
+                for oid, vid in re.findall(r"video(-?\d+)_(\d+)", body):
+                    found.append((f"https://vk.com/video{oid}_{vid}", f"VK Видео {oid}_{vid}"))
+            for link, title in found:
+                if link not in seen:
+                    seen.add(link); results.append({"url": link, "title": html.unescape(re.sub(r"<[^>]+>", "", title))[:180], "platform": source})
+        except Exception as exc:
+            log.info("video search provider %s failed: %s", source, exc)
+    # round-robin-ish provider order already retained; cap to 10
+    return results[:10]
+
+
 async def process_request(path, request_headers=None):
     request_path = _get_path(path)
-    path = urlparse(request_path).path
+    parsed_request = urlparse(request_path)
+    path = parsed_request.path
     headers = getattr(request_headers, "headers", request_headers)
     upgrade = ""
     if headers is not None and hasattr(headers, "get"):
         upgrade = headers.get("Upgrade") or headers.get("upgrade") or ""
     if str(upgrade).strip().lower() == "websocket":
         return None
-    if path in ("/health", "/healthz"):
-        body = json.dumps({"status": "ok", "service": "syncview", "rooms": len(rooms)}).encode()
-        return HTTPStatus.OK, [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store")], body
-    if path == "/api/search":
-        query = (parse_qs(urlparse(request_path).query).get("q") or [""])[0].strip()[:180]
+    if path in ("/", "/health", "/healthz"):
+        body = json.dumps({"status": "ok", "rooms": len(rooms)}).encode()
+        return HTTPStatus.OK, [("Content-Type", "application/json"), ("Content-Length", str(len(body)))], body
+    if path == "/api/video-search":
+        params = parse_qs(parsed_request.query)
+        query = (params.get("q") or [""])[0].strip()[:120]
+        sources = [x for x in (params.get("sources") or ["youtube,vk,rutube"])[0].split(",") if x in {"youtube", "vk", "rutube"}]
         if not query:
-            body = json.dumps({"results": []}).encode()
-            return HTTPStatus.OK, [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body)),), ("Access-Control-Allow-Origin", "*")], body
-        try:
-            results = await asyncio.to_thread(_search_youtube, query)
-            body = json.dumps({"results": results}, ensure_ascii=False).encode()
-            return HTTPStatus.OK, [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body))), ("Access-Control-Allow-Origin", "*")], body
-        except Exception as exc:
-            log.warning("Video search failed: %s", exc)
-            body = json.dumps({"error": "search_unavailable"}).encode()
-            return HTTPStatus.BAD_GATEWAY, [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Access-Control-Allow-Origin", "*")], body
-    # Serve the Mini App from the same Render service as the WebSocket relay.
-    # Resolve paths strictly inside webapp/ to prevent directory traversal.
-    relative = "index.html" if path == "/" else path.lstrip("/")
-    candidate = (WEBAPP_DIR / relative).resolve()
-    try:
-        candidate.relative_to(WEBAPP_DIR.resolve())
-    except ValueError:
-        return HTTPStatus.FORBIDDEN, [("Content-Length", "0")], b""
-    if candidate.is_file():
-        content = candidate.read_bytes()
-        content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
-        if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
-            content_type += "; charset=utf-8"
-        headers = [("Content-Type", content_type), ("Content-Length", str(len(content)))]
-        if candidate.name == "index.html":
-            headers.append(("Cache-Control", "no-cache"))
+            payload = {"results": [], "error": "Введите запрос"}
+            status = HTTPStatus.BAD_REQUEST
         else:
-            headers.append(("Cache-Control", "public, max-age=300"))
-        return HTTPStatus.OK, headers, content
-    return HTTPStatus.NOT_FOUND, [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", "9")], b"Not found"
+            payload = {"results": await asyncio.to_thread(_video_search, query, sources)}
+            status = HTTPStatus.OK
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        return status, [("Content-Type", "application/json; charset=utf-8"), ("Content-Length", str(len(body))), ("Access-Control-Allow-Origin", "*"), ("Cache-Control", "no-store")], body
+    return None
 
 
 async def handler(ws, path=None):
