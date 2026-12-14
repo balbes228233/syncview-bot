@@ -1,7 +1,22 @@
+# SyncView deployment using an EXISTING Render PostgreSQL database.
+# This Blueprint creates only the FastAPI API service. It does NOT create,
+# replace, or modify any database or Telegram Worker.
 services:
   - type: web
-    name: syncview-bot
-    env: python
+    name: syncview-api
+    runtime: python
+    plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: python3 server.py
+    startCommand: alembic upgrade head && uvicorn backend.app:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        value: "8642254406"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false

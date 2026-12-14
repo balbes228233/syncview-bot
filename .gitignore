@@ -1,9 +1,14 @@
-# Python
+.env
+.env.*
+!.env.example
 __pycache__/
 *.py[cod]
 *.db
-data/
-banners/
-avatar.png
-.env
+*.sqlite*
+*.log
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
 .DS_Store
+node_modules/

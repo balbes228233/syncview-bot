@@ -3,8 +3,9 @@
 
   const $ = id => document.getElementById(id);
   const tg = window.Telegram && window.Telegram.WebApp;
-  const wsUrl = 'wss://syncview-bot.onrender.com';
-  const botUsername = 'SyncViewBot';
+  const serverUrl = (window.SYNCVIEW_SERVER_URL || 'https://syncview-api.onrender.com').replace(/\/$/, '');
+  const wsUrl = serverUrl.replace(/^http/, 'ws') + '/';
+  const botUsername = window.SYNCVIEW_BOT_USERNAME || 'SyncViewBot';
   const params = new URLSearchParams(location.search);
 
   // User from Telegram WebApp
@@ -28,7 +29,7 @@
     video: params.get('video') || '',
     platform: params.get('platform') || '',
     start: Math.max(0, Number(params.get('start')) || 0),
-    name: userName,
+    name: localStorage.getItem('syncview_display_name') || userName,
     ws: null,
     player: null,
     playerReady: false,
@@ -225,7 +226,8 @@
 
   // Theme & Background
   function setTheme(themeName) {
-    document.body.className = `bg-${themeName}`;
+    document.body.classList.remove('bg-togetherly','bg-stars','bg-fir');
+    document.body.classList.add(`bg-${themeName}`);
     localStorage.setItem('syncview_theme', themeName);
     state.theme = themeName;
     document.querySelectorAll('.theme-choice').forEach(el => {
@@ -581,6 +583,7 @@
       state.ws.send(JSON.stringify({
         type: 'join',
         room_id: roomId,
+        init_data: (tg && tg.initData) ? tg.initData : '',
         name: state.name,
         video_url: state.video,
         platform: state.platform,
@@ -676,6 +679,13 @@
     } else if (kind === 'new_message') {
       const item = msg.message || {};
       appendChatMessage(item.text, item.author || msg.author, false, item.time);
+    } else if (kind === 'room_closed') {
+      toast('Владелец закрыл комнату');
+      state.closing = true;
+      if (state.ws) state.ws.close();
+      document.body.classList.remove('room-mode');
+      document.body.classList.add('dashboard-mode');
+      window.SyncViewDashboard?.refresh().catch(()=>{});
     } else if (kind === 'pong') {
       if (Number.isFinite(msg.participants)) updateParticipantsUI(msg.participants, msg.names);
     } else if (kind === 'error') {
@@ -783,10 +793,7 @@
     if (!inp) return;
     const text = inp.value.trim();
     if (!text) return;
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-      toast('Нет соединения с комнатой');
-      return;
-    }
+
     const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
     appendChatMessage(text, state.name, true, time);
     state.ws.send(JSON.stringify({
@@ -904,8 +911,8 @@
     resultsEl.replaceChildren();
     $('videoSearchSubmit').disabled = true;
     try {
-      const endpoint = `${wsUrl.replace(/^ws/, 'http')}/api/video-search?q=${encodeURIComponent(query)}&sources=${encodeURIComponent(sources.join(','))}`;
-      const response = await fetch(endpoint, {headers:{'Accept':'application/json'}, signal:activeSearchController.signal, cache:'no-store'});
+      const endpoint = `${serverUrl}/api/video-search?q=${encodeURIComponent(query)}&sources=${encodeURIComponent(sources.join(','))}`;
+      const response = await fetch(endpoint, {headers:{'Accept':'application/json','X-Telegram-Init-Data':(tg && tg.initData) ? tg.initData : ''}, signal:activeSearchController.signal, cache:'no-store'});
       if (!response.ok) throw new Error('search_http_' + response.status);
       const payload = await response.json();
       const results = Array.isArray(payload.results) ? payload.results.slice(0, 10) : [];
@@ -944,6 +951,64 @@
       $('menuModal').classList.add('open');
       if ($('modalUserName')) $('modalUserName').textContent = state.name;
       if ($('modalAvatar')) $('modalAvatar').textContent = state.name.slice(0, 1).toUpperCase();
+      const user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+      const setText = (id, value) => { const el = $(id); if (el) el.textContent = value || '—'; };
+      setText('profileNameValue', state.name);
+      setText('profileUsernameValue', user && user.username ? '@' + user.username : 'не указан');
+      setText('profileIdValue', user && user.id ? String(user.id) : 'доступен после входа в Telegram');
+      setText('profileStatusValue', user ? 'Telegram Mini App' : 'Гостевой режим');
+      const savedName = localStorage.getItem('syncview_display_name') || state.name;
+      if ($('profileDisplayName')) $('profileDisplayName').value = savedName;
+      setText('profilePlanBadge', 'БЕЗ ПОДПИСКИ');
+    });
+    document.querySelectorAll('[data-menu-page]').forEach(button => {
+      button.addEventListener('click', () => {
+        const page = button.dataset.menuPage;
+        document.querySelectorAll('[data-menu-page]').forEach(item => item.classList.toggle('active', item === button));
+        document.querySelectorAll('[data-menu-content]').forEach(section => section.classList.toggle('active', section.dataset.menuContent === page));
+      });
+    });
+    document.querySelectorAll('[data-open-page]').forEach(button => {
+      button.addEventListener('click', () => {
+        const page = button.dataset.openPage;
+        document.querySelector(`[data-menu-page="${page}"]`)?.click();
+      });
+    });
+    $('saveProfileNameBtn')?.addEventListener('click', () => {
+      const value = ($('profileDisplayName')?.value || '').trim().slice(0, 50);
+      if (!value) { toast('Введите имя'); return; }
+      localStorage.setItem('syncview_display_name', value);
+      state.name = value;
+      if ($('modalUserName')) $('modalUserName').textContent = value;
+      if ($('modalAvatar')) $('modalAvatar').textContent = value.slice(0, 1).toUpperCase();
+      toast('Имя сохранено на этом устройстве');
+    });
+    $('joinByCodeBtn')?.addEventListener('click', () => {
+      const code = normalizeRoomKey($('roomCodeInput')?.value || '');
+      const status = $('roomCodeStatus');
+      if (!code) { if (status) status.textContent = 'Введите код комнаты.'; return; }
+      if (status) status.textContent = 'Проверяем код…';
+      // Room membership is verified by the server. Reloading with the room key
+      // does not display a false success message if the room is unknown.
+      const next = new URL(location.href);
+      next.searchParams.set('room', code);
+      next.searchParams.delete('startapp');
+      location.assign(next.toString());
+    });
+    $('createRoomBotBtn')?.addEventListener('click', () => {
+      const url = `https://t.me/${botUsername}?start=create`;
+      if (tg && tg.openTelegramLink) tg.openTelegramLink(url);
+      else window.open(url, '_blank', 'noopener');
+    });
+    document.querySelectorAll('[data-season]').forEach(button => {
+      button.addEventListener('click', () => {
+        const season = button.dataset.season;
+        localStorage.setItem('syncview_season', season);
+        document.querySelectorAll('[data-season]').forEach(item => item.classList.toggle('active', item === button));
+        document.body.dataset.season = season;
+        localStorage.setItem('syncview_season', season);
+        toast('Тема сохранена на этом устройстве');
+      });
     });
     $('modalCloseBtn').addEventListener('click', () => $('menuModal').classList.remove('open'));
     $('menuModal').addEventListener('click', e => {
@@ -962,6 +1027,16 @@
     // URL Input Bar
     const urlInput = $('videoUrlInput');
     urlInput.addEventListener('input', toggleClearUrlBtn);
+    $('applyVideoBtn').addEventListener('click', () => {
+      const value = urlInput.value.trim();
+      if (!value) {
+        toast('Сначала вставьте ссылку на видео');
+        urlInput.focus();
+        return;
+      }
+      handleUserSubmitVideo(value, true);
+    });
+    $('applyVideoBtn').setAttribute('aria-label', 'Установить видео для всех участников комнаты');
     urlInput.addEventListener('keydown', e => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -1076,10 +1151,23 @@
     requestAnimationFrame(tick);
   }
 
+  window.addEventListener('syncview:open-room', event => {
+    const detail = event.detail || {};
+    state.room = detail.id || '';
+    if (!state.room) return;
+    if ($('roomLabel')) $('roomLabel').textContent = `Комната #${state.room.slice(-5)}`;
+    document.body.classList.add('room-mode');
+    connectWebSocket(state.room);
+    if (detail.chatOnly) {
+      document.getElementById('chatCard')?.scrollIntoView({behavior:'smooth'});
+    }
+  });
+
   // Initial Boot
   function init() {
     initSnow();
     setTheme(state.theme);
+    document.body.dataset.season = localStorage.getItem('syncview_season') || 'winter';
     attachListeners();
     startSyncLoop();
 
@@ -1100,11 +1188,10 @@
     const urlRoom = params.get('room') || '';
     if (urlRoom && /^[A-Za-z0-9_-]{1,32}$/.test(urlRoom)) {
       state.room = urlRoom.startsWith('room_') ? urlRoom : `room_${urlRoom}`;
-    } else if (!fromStart) {
-      state.room = generateRoomKey();
     }
     
     if ($('roomLabel')) $('roomLabel').textContent = `Комната #${state.room.slice(-5)}`;
+    if (state.room) { document.body.classList.remove('dashboard-mode'); document.body.classList.add('room-mode'); }
 
     // Video URL without platform: work it out from the URL
     if (state.video && !state.platform) {
@@ -1122,8 +1209,8 @@
       loadVideo(state.video, state.platform, state.start, false);
     }
 
-    // Connect to room websocket
-    connectWebSocket(state.room);
+    // Connect only when launched with an actual room invitation.
+    if (state.room) connectWebSocket(state.room);
   }
 
   // Run on DOM ready

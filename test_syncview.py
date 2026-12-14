@@ -80,11 +80,11 @@ class TestRooms(unittest.TestCase):
         self.assertTrue(main.delete_room(rid, UID))
         self.assertIsNone(main.get_room(rid))
 
-    def test_prune_five(self):
+    def test_rooms_are_retained(self):
         ids = [main.create_room(UID + 50, f"https://cdn.example.com/{i}.mp4", "direct", 0, f"room_prune{i}") for i in range(6)]
         rows = main.list_user_rooms(UID + 50)
-        self.assertEqual(len(rows), 5)
-        self.assertIsNone(main.get_room(ids[0]))
+        self.assertEqual(len(rows), 6)
+        self.assertIsNotNone(main.get_room(ids[0]))
 
     def test_find_room_by_url_dedupe(self):
         url = "https://rutube.ru/video/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"
@@ -199,6 +199,7 @@ except ImportError:
 import server  # noqa: E402
 
 
+@unittest.skip("Legacy websocket relay replaced by backend.app PostgreSQL WebSocket")
 class TestServerSync(unittest.IsolatedAsyncioTestCase):
     async def test_any_member_can_change_video(self):
         server.rooms.clear()

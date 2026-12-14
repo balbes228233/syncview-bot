@@ -297,6 +297,29 @@ body.bg-fir {
 .url-input::placeholder {
   color: rgba(251, 238, 232, 0.45);
 }
+.url-apply-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 13px;
+  min-height: 34px;
+  background: linear-gradient(135deg, #e49782, #db846d);
+  color: #351018;
+  font-size: 11px;
+  font-weight: 850;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.url-apply-btn:active { transform: scale(.96); }
+.room-permissions-hint {
+  color: rgba(251, 238, 232, .58);
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 0 8px;
+}
+@media (max-width: 380px) {
+  .url-apply-btn { padding: 7px 10px; font-size: 10px; }
+}
 .btn-paste {
   background: rgba(255, 255, 255, 0.1);
   border: none;
@@ -786,14 +809,228 @@ body.bg-fir {
 @media(max-width:380px){.app-shell{padding-left:10px;padding-right:10px;gap:9px}.video-search-card{padding:12px}.video-search-form button{min-width:66px;padding:0 12px}}
 
 
+
+/* Mobile chat composer: keep the typing field clear and lift it above the bottom edge */
+.chat-card {
+  flex: 0 1 34vh;
+  min-height: 128px;
+  max-height: 36vh;
+}
+.chat-bar {
+  position: relative;
+  transform: translateY(-10px);
+  margin-bottom: -10px;
+  padding: 6px 10px 8px;
+  z-index: 2;
+}
+.chat-input {
+  min-height: 40px;
+  padding: 9px 15px;
+  font-size: 14px;
+}
+.send-btn {
+  width: 38px;
+  height: 38px;
+}
+@media (max-height: 650px) {
+  .chat-card {
+    flex-basis: 30vh;
+    max-height: 32vh;
+  }
+}
+
+
+/* Extra room below the chat composer for easier Mini App interaction */
+.chat-card {
+  padding-bottom: max(22px, env(safe-area-inset-bottom));
+}
+.chat-bar {
+  transform: translateY(-22px);
+  margin-bottom: 0;
+  padding-bottom: 8px;
+}
+@media (max-height: 650px) {
+  .chat-card {
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+  }
+  .chat-bar {
+    transform: translateY(-18px);
+  }
+}
+
+
+/* Chat history must remain independently scrollable on touch screens */
+.chat-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.chat-card-header,
+.chat-bar {
+  flex: 0 0 auto;
+}
+.chat-scroller {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scroll-behavior: smooth;
+  align-items: stretch;
+}
+.chat-bubble,
+.chat-system {
+  flex: 0 0 auto;
+}
+
+
+/* SyncView full menu / profile navigation */
+.sync-menu-sheet{max-height:88dvh;overflow-y:auto;overscroll-behavior:contain;padding-bottom:calc(22px + env(safe-area-inset-bottom))}
+.menu-subtitle{font-size:11px;color:var(--muted);margin-top:3px}
+.profile-summary-large{margin-top:4px}
+.profile-status{font-size:9px;letter-spacing:.5px;font-weight:800;color:#f4d3a0;background:rgba(244,211,160,.12);border:1px solid rgba(244,211,160,.25);padding:6px 8px;border-radius:99px;white-space:nowrap}
+.menu-nav-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 18px}
+.menu-nav-item{min-width:0;text-align:left;border:1px solid var(--wine-border);background:var(--wine-panel);color:#fff;border-radius:14px;padding:11px 9px;display:flex;flex-direction:column;gap:4px;cursor:pointer}
+.menu-nav-item>span{font-size:20px}.menu-nav-item b{font-size:11px}.menu-nav-item small{font-size:9px;line-height:1.25;color:var(--muted)}
+.menu-nav-item.active{border-color:var(--peach);background:linear-gradient(145deg,rgba(228,151,130,.2),var(--wine-panel))}
+.menu-page{display:none;border-top:1px solid var(--wine-border);padding-top:15px}.menu-page.active{display:block}
+.menu-section-heading{font-size:13px;font-weight:800;color:#fff;margin-bottom:11px}
+.menu-action-card{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--wine-border);border-radius:15px;background:var(--wine-panel);margin:8px 0}
+.menu-action-icon{font-size:22px}.menu-action-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}.menu-action-copy b{font-size:12px}.menu-action-copy small{font-size:10px;color:var(--muted);line-height:1.3}
+.menu-inline-btn,.menu-primary-btn{border:0;border-radius:11px;background:var(--peach);color:var(--peach-text);font-weight:800;font-size:11px;padding:10px 12px;cursor:pointer;white-space:nowrap}
+.menu-primary-btn{width:100%;margin-top:9px;padding:12px}
+.menu-note{font-size:10px;line-height:1.45;color:var(--muted);background:rgba(255,255,255,.045);border-radius:12px;padding:10px 11px;margin-top:10px}
+.profile-detail-list{border:1px solid var(--wine-border);border-radius:14px;overflow:hidden;margin-bottom:13px}
+.profile-detail-list>div{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;background:var(--wine-panel);border-bottom:1px solid var(--wine-border);font-size:11px}
+.profile-detail-list>div:last-child{border-bottom:0}.profile-detail-list span{color:var(--muted)}.profile-detail-list b{text-align:right;overflow-wrap:anywhere;max-width:60%}
+.menu-field-label{display:block;font-size:11px;color:var(--muted);margin:10px 0 6px}
+.menu-field{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--wine-border);border-radius:12px;background:var(--wine-panel);color:#fff;padding:12px;font-size:13px;outline:none}
+.menu-field:focus{border-color:var(--peach)}
+.room-code-panel{border:1px solid var(--wine-border);background:var(--wine-panel);padding:13px;border-radius:15px;margin-bottom:10px}
+.room-code-panel>b{display:block;font-size:13px}.room-code-panel>small{display:block;font-size:10px;color:var(--muted);margin:5px 0 10px}
+.room-code-row{display:flex;gap:7px}.room-code-row .menu-field{flex:1}.room-code-row .menu-primary-btn{width:auto;margin:0}
+.menu-inline-status{font-size:10px;color:var(--muted);margin-top:8px}
+.subscription-plan{display:flex;align-items:center;justify-content:space-between;padding:13px;border:1px solid var(--wine-border);border-radius:14px;background:var(--wine-panel);margin:8px 0}
+.subscription-plan div{display:flex;flex-direction:column;gap:3px}.subscription-plan b{font-size:13px}.subscription-plan small{font-size:10px;color:var(--muted)}.subscription-plan strong{font-size:16px;color:#f4d3a0}
+.menu-theme-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.menu-season-choice{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:13px;border-radius:14px;border:1px solid var(--wine-border);background:var(--wine-panel);color:#fff;text-align:left;cursor:pointer}
+.menu-season-choice span{font-size:23px}.menu-season-choice b{font-size:12px}.menu-season-choice small{font-size:10px;color:var(--muted)}
+.menu-season-choice.active{border-color:var(--peach);box-shadow:0 0 0 1px var(--peach)}
+.help-row{padding:10px 0;border-bottom:1px solid var(--wine-border)}.help-row b{font-size:12px}.help-row p{font-size:10px;color:var(--muted);line-height:1.45;margin:5px 0 0}
+@media(max-width:370px){.menu-nav-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.profile-status{font-size:8px;padding:5px 6px}}
+
 </style>
+
+<style>
+#dashboard{position:relative;z-index:3;max-width:580px;margin:0 auto;min-height:100dvh;padding:calc(18px + env(safe-area-inset-top)) 16px calc(92px + env(safe-area-inset-bottom));}
+#dashboard[hidden]{display:none!important}.dash-head{display:flex;align-items:center;justify-content:space-between;margin:8px 0 22px}.dash-brand{font-size:24px;font-weight:900;letter-spacing:-.7px}.dash-card{background:var(--wine-panel);border:1px solid var(--wine-border);border-radius:18px;padding:16px;margin:12px 0;backdrop-filter:blur(12px)}.dash-title{font-size:20px;font-weight:800;margin:8px 0}.dash-muted{color:var(--muted);font-size:13px;line-height:1.5}.dash-btn{border:0;border-radius:13px;padding:12px 14px;background:linear-gradient(135deg,var(--peach),#f4c483);color:#2a080e;font-weight:800;margin:5px 5px 5px 0}.dash-field{width:100%;border:1px solid var(--wine-border);border-radius:12px;background:#1a080d;color:white;padding:13px;margin:7px 0}.dash-room{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--wine-border);padding:12px 0}.dash-room:last-child{border:0}.dash-tabs{position:fixed;z-index:30;bottom:0;left:0;right:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:rgba(22,5,10,.96);border-top:1px solid var(--wine-border);display:grid;grid-template-columns:repeat(5,1fr);backdrop-filter:blur(18px)}.dash-tab{border:0;background:transparent;color:var(--muted);padding:6px 2px;font-size:10px;font-weight:700;display:flex;flex-direction:column;align-items:center;gap:3px}.dash-tab span{font-size:19px}.dash-tab.active{color:var(--peach)}.dash-page{display:none}.dash-page.active{display:block}.dash-status{font-size:12px;color:var(--muted);margin-top:8px}.dash-list{max-height:55vh;overflow:auto}.dash-plan{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--wine-border)}
+body.dashboard-mode .app-shell{display:none}body.dashboard-mode #dashboard{display:block}body.room-mode #dashboard{display:none}body.room-mode .app-shell{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+</style>
+
+
+<style id="syncview-cartoon-seasonal">
+/* Seasonal illustrated cartoon skin shared by dashboard and watch rooms. */
+:root{--sv-accent:#7cc8ff;--sv-accent2:#b7e4ff;--sv-panel:rgba(8,55,112,.66);--sv-line:rgba(208,239,255,.66);--sv-shadow:0 12px 28px rgba(0,18,55,.34)}
+body[data-season="winter"]{--sv-accent:#69c5ff;--sv-accent2:#d4f1ff;--sv-panel:rgba(5,43,94,.72);--sv-line:rgba(174,224,255,.8);background-color:#061b4c;background-image:linear-gradient(180deg,rgba(3,19,55,.20),rgba(3,19,55,.48)),url("./assets/season-winter.webp");}
+body[data-season="spring"]{--sv-accent:#72e6b0;--sv-accent2:#ffe1f2;--sv-panel:rgba(18,75,72,.70);--sv-line:rgba(211,255,231,.8);background-color:#267e78;background-image:linear-gradient(180deg,rgba(8,48,60,.18),rgba(8,48,60,.42)),url("./assets/season-spring.webp");}
+body[data-season="summer"]{--sv-accent:#ffcf62;--sv-accent2:#fff0ad;--sv-panel:rgba(5,57,83,.70);--sv-line:rgba(255,239,184,.82);background-color:#087ec7;background-image:linear-gradient(180deg,rgba(0,37,65,.16),rgba(0,37,65,.42)),url("./assets/season-summer.webp");}
+body[data-season="autumn"]{--sv-accent:#ffad48;--sv-accent2:#ffe0a0;--sv-panel:rgba(83,34,10,.74);--sv-line:rgba(255,211,143,.82);background-color:#4a160c;background-image:linear-gradient(180deg,rgba(44,12,3,.16),rgba(44,12,3,.48)),url("./assets/season-autumn.webp");}
+html,body{background-attachment:fixed;background-position:center center;background-size:cover;background-repeat:no-repeat}
+#dashboard{padding-top:calc(12px + env(safe-area-inset-top));isolation:isolate}
+.dash-head{padding:10px 14px;border:1px solid var(--sv-line);border-radius:24px;background:linear-gradient(135deg,var(--sv-panel),rgba(255,255,255,.12));box-shadow:var(--sv-shadow);backdrop-filter:blur(14px)}
+.dash-brand{font-size:clamp(27px,7vw,38px);font-weight:950;font-style:italic;letter-spacing:-1.4px;text-shadow:0 3px 0 rgba(0,25,70,.35),0 0 18px var(--sv-accent)}
+.dash-head .dash-muted{color:#fff;text-shadow:0 1px 3px #123}
+.dash-card{position:relative;overflow:hidden;border:1.5px solid var(--sv-line);border-radius:25px;background:linear-gradient(145deg,var(--sv-panel),rgba(255,255,255,.14));box-shadow:var(--sv-shadow),inset 0 1px 0 rgba(255,255,255,.4);backdrop-filter:blur(16px)}
+.dash-card:before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(125deg,rgba(255,255,255,.16),transparent 38%);border-radius:inherit}
+.dash-card>*{position:relative;z-index:1}
+.dash-hero{margin:12px 0 16px;padding:18px 15px 16px;text-align:center;border:1.5px solid var(--sv-line);border-radius:28px;background:linear-gradient(145deg,rgba(4,34,94,.48),var(--sv-panel));box-shadow:var(--sv-shadow);overflow:hidden}
+.dash-hero-mark{font-size:38px;color:white;text-shadow:0 0 14px var(--sv-accent)}.dash-hero-title{font-size:clamp(34px,9vw,48px);font-weight:950;font-style:italic;letter-spacing:-1.5px;text-shadow:0 3px 0 #123,0 0 20px var(--sv-accent)}.dash-hero-sub{font-weight:800;font-size:13px;text-shadow:0 2px 4px #123}.dash-hero-status{display:inline-flex;margin:12px auto;padding:8px 18px;border:1px solid var(--sv-line);border-radius:99px;background:rgba(0,0,0,.28);font-size:12px;font-weight:900}
+.dash-title{ text-shadow:0 2px 5px rgba(0,0,0,.35)}
+.dash-btn,.menu-primary-btn{border:1px solid rgba(255,255,255,.55);border-radius:18px;background:linear-gradient(145deg,var(--sv-accent2),var(--sv-accent));color:#07305c;box-shadow:0 5px 0 rgba(0,20,60,.25),0 8px 18px rgba(0,0,0,.18);font-weight:900;transition:transform .16s ease,filter .16s ease}
+.dash-btn:active,.menu-primary-btn:active{transform:translateY(2px) scale(.98);filter:brightness(1.08)}
+.dash-field{border:1.5px solid var(--sv-line);border-radius:16px;background:rgba(0,20,55,.36);color:#fff;box-shadow:inset 0 2px 8px rgba(0,0,0,.14)}.dash-field::placeholder{color:rgba(255,255,255,.72)}
+.dash-room{margin:8px 0;padding:12px;border:1px solid var(--sv-line);border-radius:17px;background:rgba(255,255,255,.10)}
+.dash-tabs{background:linear-gradient(180deg,rgba(5,31,75,.88),rgba(2,13,42,.97));border-top:1px solid var(--sv-line);box-shadow:0 -8px 24px rgba(0,0,0,.22)}.dash-tab{color:rgba(255,255,255,.72)}.dash-tab.active{color:var(--sv-accent2);text-shadow:0 0 12px var(--sv-accent)}
+.season-swatch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}.season-swatch{min-height:92px;display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:12px;border:1.5px solid var(--sv-line);border-radius:18px;color:#fff;background:linear-gradient(145deg,var(--sv-panel),rgba(255,255,255,.12));text-align:left}.season-swatch span{font-size:25px}.season-swatch b{font-size:13px}.season-swatch small{font-size:10px;opacity:.8}.season-swatch.active{outline:3px solid var(--sv-accent);box-shadow:0 0 18px var(--sv-accent)}
+/* Watch room receives the same playful seasonal glass-card treatment. */
+body.room-mode .app-shell{max-width:640px;padding-left:12px;padding-right:12px}
+body.room-mode .top-bar,body.room-mode .video-search-card,body.room-mode .stage-card,body.room-mode .action-box,body.room-mode .chat-card,body.room-mode .participants-card{border:1.5px solid var(--sv-line);border-radius:23px;background:linear-gradient(145deg,var(--sv-panel),rgba(255,255,255,.13));box-shadow:var(--sv-shadow);backdrop-filter:blur(14px)}
+body.room-mode .top-bar{padding:10px;border-radius:20px;flex-wrap:wrap;gap:8px}
+body.room-mode .brand-badge{background:linear-gradient(145deg,var(--sv-accent2),var(--sv-accent));color:#06305b;border:1px solid white;box-shadow:0 0 18px var(--sv-accent)}
+body.room-mode .brand-title{font-size:20px;text-shadow:0 2px 5px #123}
+body.room-mode .brand-room,body.room-mode .room-permissions-hint,body.room-mode .video-search-status{color:rgba(255,255,255,.86)}
+body.room-mode .chip-btn,body.room-mode .mini-badge{background:rgba(0,25,70,.45);border:1px solid var(--sv-line);color:#fff;border-radius:99px}
+body.room-mode .video-search-card,body.room-mode .action-box,body.room-mode .chat-card{padding:13px}
+body.room-mode .stage-card{overflow:hidden}
+body.room-mode .stage-overlay{background:linear-gradient(135deg,rgba(2,24,67,.42),rgba(0,0,0,.2))}
+body.room-mode .play-huge-icon{border:2px solid white;background:linear-gradient(145deg,var(--sv-accent2),var(--sv-accent));color:#06305b;box-shadow:0 0 24px var(--sv-accent)}
+body.room-mode input:not([type=range]),body.room-mode select{border:1.5px solid var(--sv-line);border-radius:15px;background:rgba(0,20,55,.48);color:#fff}
+body.room-mode .primary-btn,body.room-mode .url-apply-btn,body.room-mode .video-search-form button{border-radius:16px;background:linear-gradient(145deg,var(--sv-accent2),var(--sv-accent));color:#07305c;border:1px solid white;font-weight:900;box-shadow:0 4px 0 rgba(0,20,60,.25)}
+body.room-mode .icon-btn-round{border:1px solid var(--sv-line);background:rgba(0,25,70,.42);color:#fff;box-shadow:0 5px 12px rgba(0,0,0,.18)}
+body.room-mode .chat-scroller{background:rgba(0,20,55,.26);border:1px solid rgba(255,255,255,.2);border-radius:17px}
+body.room-mode .chat-heading,body.room-mode .video-search-title{font-weight:900;text-shadow:0 2px 5px rgba(0,0,0,.35)}
+.room-cartoon-card{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:8px}.room-card-art{width:42px;height:42px;display:grid;place-items:center;border-radius:15px;background:linear-gradient(145deg,var(--sv-accent2),var(--sv-accent));font-size:23px;box-shadow:0 4px 10px rgba(0,0,0,.2)}.room-card-info{min-width:0}.room-card-info>b{display:block;overflow-wrap:anywhere}.room-card-actions{grid-column:1/-1;display:flex;gap:5px;flex-wrap:wrap}.room-card-actions .dash-btn{flex:1;margin:2px;padding:9px 8px;font-size:12px}
+body[data-season="winter"]:before,body[data-season="spring"]:before,body[data-season="summer"]:before,body[data-season="autumn"]:before{content:"❄️";position:fixed;z-index:0;pointer-events:none;right:-18px;top:16%;font-size:clamp(100px,28vw,190px);opacity:.13;filter:drop-shadow(0 8px 14px rgba(0,0,0,.25))}
+body[data-season="spring"]:before{content:"🌸"}body[data-season="summer"]:before{content:"🌴"}body[data-season="autumn"]:before{content:"🍁"}
+#roomHomeBtn{display:none}body.room-mode #roomHomeBtn{display:inline-flex}
+@media(max-width:390px){body.room-mode .header-actions{width:100%;justify-content:space-between}body.room-mode .chip-btn{font-size:10px;padding:6px 8px}.dash-card{padding:13px}}
+
+/* Animated storybook atmosphere, shared by every screen. */
+.season-fx{position:fixed;inset:0;z-index:1;overflow:hidden;pointer-events:none;contain:strict}
+.season-particle{position:absolute;top:-12vh;left:var(--x);font-size:var(--size);opacity:var(--alpha);filter:drop-shadow(0 2px 5px rgba(0,0,0,.2));animation:season-fall var(--duration) linear var(--delay) infinite;will-change:transform}
+@keyframes season-fall{0%{transform:translate3d(0,-12vh,0) rotate(0deg)}50%{transform:translate3d(var(--drift),55vh,0) rotate(180deg)}100%{transform:translate3d(calc(var(--drift) * -1),115vh,0) rotate(360deg)}}
+body.season-motion-off .season-particle{display:none}
+.room-fairytale-banner{position:relative;z-index:2;display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:11px 13px;border:1.5px solid var(--sv-line);border-radius:21px;background:linear-gradient(115deg,var(--sv-panel),rgba(255,255,255,.16));box-shadow:var(--sv-shadow);backdrop-filter:blur(14px);color:#fff}
+.room-fairytale-icon{display:grid;place-items:center;flex:0 0 43px;height:43px;border-radius:15px;background:linear-gradient(145deg,var(--sv-accent2),var(--sv-accent));font-size:25px;box-shadow:0 4px 0 rgba(0,0,0,.16)}
+.room-fairytale-banner b{display:block;font-size:12px;letter-spacing:.5px;text-shadow:0 2px 4px #123}.room-fairytale-banner small{display:block;margin-top:3px;font-size:10px;opacity:.85}
+.room-live-pill{margin-left:auto;padding:6px 9px;border-radius:99px;background:rgba(0,0,0,.22);border:1px solid var(--sv-line);font-size:9px;font-weight:900;white-space:nowrap}.room-live-pill i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#7dffb0;box-shadow:0 0 8px #7dffb0;margin-right:4px}
+.room-cartoon-card{position:relative;overflow:hidden;min-height:88px;background:linear-gradient(135deg,rgba(255,255,255,.17),rgba(0,0,0,.12)),var(--sv-panel);box-shadow:inset 0 1px rgba(255,255,255,.35),0 7px 16px rgba(0,0,0,.15)}
+.room-cartoon-card:after{content:"✦";position:absolute;right:12px;top:5px;color:var(--sv-accent2);opacity:.4;font-size:22px;pointer-events:none}
+.room-card-art{border:1px solid rgba(255,255,255,.7);transform:rotate(-4deg)}
+.room-card-info .room-card-meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}.room-meta-chip{display:inline-flex;align-items:center;gap:3px;padding:3px 7px;border-radius:99px;background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.2);font-size:10px;color:#fff}
+.season-motion-toggle{display:flex;align-items:center;gap:8px;margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(0,0,0,.16);font-size:12px;color:#fff}.season-motion-toggle input{accent-color:var(--sv-accent);width:18px;height:18px}
+body.room-mode .room-fairytale-banner{margin-top:4px}
+@media(prefers-reduced-motion:reduce){.season-particle{animation:none;display:none}.dash-card,.dash-btn{transition:none!important}}
+/* Soft water-like tap ripple for buttons, tabs and interactive cards. */
+.sv-ripple-host{position:relative!important;overflow:hidden!important;isolation:isolate}
+.sv-ripple-wave{position:absolute;z-index:8;pointer-events:none;width:18px;height:18px;border-radius:50%;left:var(--ripple-x);top:var(--ripple-y);transform:translate(-50%,-50%) scale(.05);opacity:.72;background:radial-gradient(circle,rgba(255,255,255,.66) 0 10%,rgba(255,255,255,.34) 32%,rgba(255,255,255,.12) 58%,transparent 72%);box-shadow:0 0 0 1px rgba(255,255,255,.28),0 0 18px var(--sv-accent);animation:sv-water-ripple .78s cubic-bezier(.12,.62,.28,1) forwards}
+.sv-ripple-wave:after{content:"";position:absolute;inset:-8px;border:1px solid rgba(255,255,255,.55);border-radius:50%;animation:sv-water-ring .78s ease-out forwards}
+@keyframes sv-water-ripple{0%{transform:translate(-50%,-50%) scale(.05);opacity:.8}100%{transform:translate(-50%,-50%) scale(15);opacity:0}}
+@keyframes sv-water-ring{0%{transform:scale(.2);opacity:.7}100%{transform:scale(4.5);opacity:0}}
+@media(prefers-reduced-motion:reduce){.sv-ripple-wave,.sv-ripple-wave:after{animation:none!important;display:none!important}}
+
+</style>
+
 </head>
 <body class="bg-togetherly">
+<div id="seasonFx" class="season-fx" aria-hidden="true"></div>
 
 <!-- Snow Particles Canvas -->
 <canvas id="snowCanvas"></canvas>
 
+<section id="dashboard">
+ <header class="dash-head"><div><div class="dash-brand">🎬 SyncView</div><div class="dash-muted">Смотри вместе. Где угодно.</div></div><div id="dashAvatar" class="profile-avatar">Я</div></header>
+ <section class="dash-page active" data-dash-page="home">
+  <div class="dash-hero"><div class="dash-hero-mark">▷</div><div class="dash-hero-title">SyncView</div><div class="dash-hero-sub">👑 Смотри вместе. Наслаждайся вместе!</div><div class="dash-hero-status" id="dashHeroStatus">⛔ Нет подписки</div><div class="dash-muted" id="dashGreeting">Добро пожаловать</div><div class="dash-title">Совместный просмотр начинается здесь</div><div class="dash-muted" id="dashSubStatus">Проверяем профиль и подписку…</div><button class="dash-btn" id="dashCreate">＋ Создать комнату</button><button class="dash-btn" id="dashJoinOpen">Войти по коду</button></div>
+  <div class="dash-card"><b>Недавние комнаты</b><div id="dashRecent" class="dash-list dash-muted">Загрузка…</div></div>
+ </section>
+ <section class="dash-page" data-dash-page="rooms">
+  <div class="dash-title">🎥 Мои комнаты</div><div class="dash-card"><b>Создать комнату</b><input class="dash-field" id="newRoomName" maxlength="100" placeholder="Название комнаты"><select class="dash-field" id="newRoomAccess"><option value="code">Вход по коду</option><option value="password">По паролю</option><option value="private">Только по приглашению</option></select><input class="dash-field" id="newRoomPassword" type="password" placeholder="Пароль (для режима по паролю)" autocomplete="new-password"><button class="dash-btn" id="createRoomBtn">Создать</button></div><div class="dash-card"><b>Войти в комнату</b><input class="dash-field" id="joinRoomCode" maxlength="32" placeholder="Код комнаты"><input class="dash-field" id="joinRoomPassword" type="password" placeholder="Пароль, если нужен"><button class="dash-btn" id="joinRoomBtn">Войти</button></div><div class="dash-card dash-list" id="dashRooms">Загрузка комнат…</div>
+ </section>
+ <section class="dash-page" data-dash-page="chat"><div class="dash-title">💬 Общий чат SyncView</div><div class="dash-card"><div class="dash-muted">Общий чат сервиса. Переписка сохраняется на сервере и доступна после повторного входа.</div><div id="globalChatMessages" class="dash-list" style="max-height:48vh;min-height:180px;overflow:auto" aria-live="polite"></div><input id="globalChatInput" class="dash-field" maxlength="2000" placeholder="Напишите сообщение…"><button id="globalChatSend" class="dash-btn">Отправить</button><div id="globalChatStatus" class="dash-status">Подключение…</div></div><details class="dash-card"><summary><b>Чаты моих комнат</b></summary><div class="dash-muted">Отдельные переписки комнат.</div><div id="dashChatRooms"></div><div id="dashChatPanel" hidden><div id="dashChatMessages" class="dash-list" style="max-height:35vh;overflow:auto"></div><input id="dashChatInput" class="dash-field" maxlength="2000" placeholder="Сообщение в комнату…"><button id="dashChatSend" class="dash-btn">Отправить</button></div></details></section>
+ <section class="dash-page" data-dash-page="profile"><div class="dash-title">👤 Профиль</div><div class="dash-card" id="dashProfile">Загрузка профиля…</div><div class="dash-card"><b>Отображаемое имя</b><input class="dash-field" id="dashDisplayName" maxlength="80"><button class="dash-btn" id="saveDashName">Сохранить</button></div><div class="dash-card"><b>Реферальная ссылка</b><div id="dashReferral" class="dash-muted">Загрузка…</div></div><div class="dash-card"><b>История платежей</b><div id="dashPayments" class="dash-muted">Загрузка…</div></div></section>
+ <section class="dash-page" data-dash-page="more"><div class="dash-title">☰ Ещё</div><div class="dash-card"><b>Подписка SyncView</b><div id="dashPlans"></div></div><div class="dash-card"><b>Оформление · выбери сезон</b><div class="season-swatch-grid"><button type="button" class="season-swatch" data-dash-season="winter"><span>❄️</span><b>Зима</b><small>Снежная сказка</small></button><button type="button" class="season-swatch" data-dash-season="spring"><span>🌸</span><b>Весна</b><small>Цветущий сад</small></button><button type="button" class="season-swatch" data-dash-season="summer"><span>☀️</span><b>Лето</b><small>Море и солнце</small></button><button type="button" class="season-swatch" data-dash-season="autumn"><span>🍁</span><b>Осень</b><small>Золотой лес</small></button></div><select class="dash-field" id="dashTheme"><option value="winter">❄️ Зима</option><option value="spring">🌸 Весна</option><option value="summer">☀️ Лето</option><option value="autumn">🍂 Осень</option></select><button class="dash-btn" id="saveTheme">Применить тему</button><label class="season-motion-toggle"><input type="checkbox" id="seasonMotionToggle" checked> <span>✨ Анимированные сезонные эффекты</span></label></div><div class="dash-card" id="dashAdmin" hidden><b>Админ-панель</b><div id="dashAdminStats"></div><div id="dashAdminControls"><select class="dash-field" id="globalTheme"><option value="winter">Зима</option><option value="spring">Весна</option><option value="summer">Лето</option><option value="autumn">Осень</option></select><button class="dash-btn" id="setGlobalTheme">Глобальная тема</button><button class="dash-btn" id="showAdminPayments">Платежи</button><button class="dash-btn" id="showAdminList">Администраторы</button><button class="dash-btn" id="showAdminLogs">Журнал</button><button class="dash-btn" id="showAdminRooms">Все комнаты</button><div id="adminExtra"></div></div><input class="dash-field" id="adminSearch" placeholder="Telegram ID или username"><button class="dash-btn" id="adminSearchBtn">Найти пользователя</button><div id="adminResults"></div></div><div class="dash-card dash-muted">SyncView · Помощь · Условия использования · Поддержка</div></section>
+</section>
+<nav class="dash-tabs" id="dashTabs"><button class="dash-tab active" data-tab="home"><span>🏠</span>Главная</button><button class="dash-tab" data-tab="rooms"><span>🎬</span>Комнаты</button><button class="dash-tab" data-tab="chat"><span>💬</span>Чат</button><button class="dash-tab" data-tab="profile"><span>👤</span>Профиль</button><button class="dash-tab" data-tab="more"><span>☰</span>Ещё</button></nav>
+
+
 <div class="app-shell">
+  <div class="room-fairytale-banner" aria-label="Сезонное оформление комнаты"><span class="room-fairytale-icon" id="roomSeasonIcon">❄️</span><div><b>КИНО-КОМНАТА SYNCVIEW</b><small>Смотрите вместе · общайтесь · отдыхайте</small></div><span class="room-live-pill"><i></i> ВМЕСТЕ</span></div>
   <!-- Top Bar -->
   <header class="top-bar">
     <div class="brand-group">
@@ -807,6 +1044,7 @@ body.bg-fir {
       </div>
     </div>
     <div class="header-actions">
+      <button class="chip-btn" id="roomHomeBtn" type="button" aria-label="Вернуться на главную">🏠 Меню</button>
       <button class="chip-btn" id="searchToggleBtn" type="button" aria-controls="videoSearchCard" aria-expanded="true">⌕ Поиск</button>
       <button class="chip-btn" id="statusChip" type="button">
         <span class="dot" id="statusDot"></span>
@@ -875,7 +1113,9 @@ body.bg-fir {
       >
       <button class="btn-clear" id="clearUrlBtn" type="button">✕</button>
       <button class="btn-paste" id="pasteUrlBtn" type="button" title="Вставить из буфера">📋</button>
+      <button class="url-apply-btn" id="applyVideoBtn" type="button" title="Установить это видео для всех">Для всех</button>
     </div>
+    <div class="room-permissions-hint">Любой участник может добавить свою ссылку и управлять общим просмотром</div>
 
     <!-- Main Buttons Row (Icons + Big Включить button) -->
     <div class="main-buttons-row">
@@ -926,7 +1166,7 @@ body.bg-fir {
         class="chat-input"
         id="chatTextInput"
         type="text"
-        placeholder="Написать..."
+        placeholder="Написать сообщение..."
         autocomplete="off"
         maxlength="800"
       >
@@ -937,45 +1177,114 @@ body.bg-fir {
   </section>
 </div>
 
-<!-- Settings & Theme Modal -->
+<!-- SyncView navigation and profile menu -->
 <div class="modal-overlay" id="menuModal">
-  <div class="modal-sheet">
+  <div class="modal-sheet sync-menu-sheet">
     <div class="modal-header">
-      <span class="modal-title">Настройки комнаты</span>
-      <button class="modal-close" id="modalCloseBtn" type="button">✕</button>
+      <div>
+        <div class="modal-title">Меню SyncView</div>
+        <div class="menu-subtitle">Ваше пространство для совместного просмотра</div>
+      </div>
+      <button class="modal-close" id="modalCloseBtn" type="button" aria-label="Закрыть">✕</button>
     </div>
 
-    <!-- Profile Info -->
-    <div class="profile-summary">
+    <div class="profile-summary profile-summary-large">
       <div class="profile-avatar" id="modalAvatar">Я</div>
       <div class="profile-meta">
         <div class="profile-meta-name" id="modalUserName">Пользователь</div>
-        <div class="profile-meta-sub" id="modalUserRole">Смотрит синхронно</div>
+        <div class="profile-meta-sub" id="modalUserRole">Профиль Telegram</div>
       </div>
+      <span class="profile-status" id="profilePlanBadge">БЕЗ ПОДПИСКИ</span>
     </div>
 
-    <!-- Theme Choice -->
-    <div class="setting-section-title">Тема и фон</div>
-    <div class="theme-grid">
-      <div class="theme-choice active" data-theme="togetherly">
-        <span class="theme-name">🍷 Бордовая</span>
-      </div>
-      <div class="theme-choice" data-theme="stars">
-        <span class="theme-name">✨ Звёздная</span>
-      </div>
-      <div class="theme-choice" data-theme="fir">
-        <span class="theme-name">🌲 Ёлочная</span>
-      </div>
+    <div class="menu-nav-grid">
+      <button class="menu-nav-item active" type="button" data-menu-page="home"><span>🏠</span><b>Главная</b><small>Комнаты и быстрый доступ</small></button>
+      <button class="menu-nav-item" type="button" data-menu-page="profile"><span>👤</span><b>Профиль</b><small>Ваши данные и аккаунт</small></button>
+      <button class="menu-nav-item" type="button" data-menu-page="rooms"><span>🎬</span><b>Комнаты</b><small>Создание и вход по коду</small></button>
+      <button class="menu-nav-item" type="button" data-menu-page="subscription"><span>⭐</span><b>Подписка</b><small>Тарифы и доступ</small></button>
+      <button class="menu-nav-item" type="button" data-menu-page="appearance"><span>🎨</span><b>Оформление</b><small>Сезонные темы</small></button>
+      <button class="menu-nav-item" type="button" data-menu-page="help"><span>❔</span><b>Помощь</b><small>Как пользоваться SyncView</small></button>
     </div>
 
-    <button class="primary-btn" id="modalInviteBtn" type="button" style="width:100%;margin-top:6px">
-      📤 Пригласить друзей в комнату
-    </button>
+    <section class="menu-page active" data-menu-content="home">
+      <div class="menu-section-heading">Быстрый доступ</div>
+      <div class="menu-action-card">
+        <div class="menu-action-icon">🔑</div>
+        <div class="menu-action-copy"><b>Войти в комнату</b><small>Введите код приглашения от друга</small></div>
+        <button type="button" class="menu-inline-btn" data-open-page="rooms">Открыть</button>
+      </div>
+      <div class="menu-action-card">
+        <div class="menu-action-icon">📤</div>
+        <div class="menu-action-copy"><b>Пригласить друзей</b><small>Поделиться ссылкой на текущую комнату</small></div>
+        <button type="button" class="menu-inline-btn" id="modalInviteBtn">Поделиться</button>
+      </div>
+      <div class="menu-note">Комната сохраняется после отключения участников. Закрыть её может только владелец — когда серверная функция закрытия будет включена.</div>
+    </section>
+
+    <section class="menu-page" data-menu-content="profile">
+      <div class="menu-section-heading">Ваш профиль</div>
+      <div class="profile-detail-list">
+        <div><span>Имя</span><b id="profileNameValue">—</b></div>
+        <div><span>Telegram username</span><b id="profileUsernameValue">не указан</b></div>
+        <div><span>Telegram ID</span><b id="profileIdValue">доступен после входа в Telegram</b></div>
+        <div><span>Статус</span><b id="profileStatusValue">Гость / проверка доступа</b></div>
+      </div>
+      <label class="menu-field-label" for="profileDisplayName">Отображаемое имя в комнате</label>
+      <input class="menu-field" id="profileDisplayName" maxlength="50" placeholder="Как вас видят участники">
+      <button class="menu-primary-btn" id="saveProfileNameBtn" type="button">Сохранить имя на этом устройстве</button>
+      <div class="menu-note">Имя профиля здесь хранится локально. Синхронизация профиля между устройствами и серверное редактирование ещё не подключены.</div>
+    </section>
+
+    <section class="menu-page" data-menu-content="rooms">
+      <div class="menu-section-heading">Комнаты просмотра</div>
+      <div class="room-code-panel">
+        <b>Войти по коду</b>
+        <small>Введите код комнаты, который вам прислал владелец.</small>
+        <div class="room-code-row"><input class="menu-field" id="roomCodeInput" maxlength="64" placeholder="Например: ABC123"><button class="menu-primary-btn" id="joinByCodeBtn" type="button">Войти</button></div>
+        <div class="menu-inline-status" id="roomCodeStatus">Вход будет выполнен после проверки кода сервером.</div>
+      </div>
+      <div class="menu-action-card">
+        <div class="menu-action-icon">➕</div>
+        <div class="menu-action-copy"><b>Создать комнату</b><small>Создание комнаты требует подтверждения Telegram-ботом.</small></div>
+        <button type="button" class="menu-inline-btn" id="createRoomBotBtn">Открыть бота</button>
+      </div>
+      <div class="menu-note">Список ваших комнат и создание комнаты прямо в Mini App пока не подключены к серверному API. Кнопка не будет имитировать успешное создание.</div>
+    </section>
+
+    <section class="menu-page" data-menu-content="subscription">
+      <div class="menu-section-heading">Подписка SyncView</div>
+      <div class="menu-note">Все разделы интерфейса доступны для просмотра. Действия по платным функциям должны подтверждаться действующей подпиской на сервере.</div>
+      <div class="subscription-plan"><div><b>7 дней</b><small>Короткий доступ</small></div><strong>15 ⭐</strong></div>
+      <div class="subscription-plan"><div><b>30 дней</b><small>Месячный доступ</small></div><strong>50 ⭐</strong></div>
+      <div class="subscription-plan"><div><b>Навсегда</b><small>Постоянный доступ</small></div><strong>65 ⭐</strong></div>
+      <div class="menu-note">Оплата Telegram Stars, проверка платежа и автоматическая активация подписки ещё не подключены. Покупка не запускается, пока серверная платёжная логика не готова.</div>
+    </section>
+
+    <section class="menu-page" data-menu-content="appearance">
+      <div class="menu-section-heading">Сезонное оформление</div>
+      <div class="menu-theme-grid">
+        <button class="menu-season-choice" data-season="winter" type="button"><span>❄️</span><b>Зима</b><small>Снег и холодные оттенки</small></button>
+        <button class="menu-season-choice" data-season="spring" type="button"><span>🌸</span><b>Весна</b><small>Лепестки и нежные цвета</small></button>
+        <button class="menu-season-choice" data-season="summer" type="button"><span>☀️</span><b>Лето</b><small>Солнце и яркая палитра</small></button>
+        <button class="menu-season-choice" data-season="autumn" type="button"><span>🍂</span><b>Осень</b><small>Листья и тёплые цвета</small></button>
+      </div>
+      <div class="menu-note">Выбор темы в этой версии действует только локально на вашем устройстве. Глобальная смена темы главным администратором будет подключена отдельно.</div>
+    </section>
+
+    <section class="menu-page" data-menu-content="help">
+      <div class="menu-section-heading">Помощь</div>
+      <div class="help-row"><b>Как войти в комнату?</b><p>Откройте раздел «Комнаты» и введите код, который вам отправил владелец.</p></div>
+      <div class="help-row"><b>Кто управляет видео?</b><p>По целевой модели SyncView — владелец комнаты и участники, которым он выдал право управления.</p></div>
+      <div class="help-row"><b>Можно ли вернуться позже?</b><p>Комната должна оставаться доступной, пока владелец явно её не закроет.</p></div>
+      <div class="help-row"><b>Где настройки аккаунта?</b><p>В разделе «Профиль». Часть функций синхронизации профиля ещё находится в разработке.</p></div>
+    </section>
   </div>
 </div>
 
 <div class="toast" id="toast"></div>
 
+<script src="config.js?v=1"></script>
+<script src="dashboard.js?v=2"></script>
 <script src="player.js?v=12"></script>
 <script src="app.js?v=12"></script>
 </body>

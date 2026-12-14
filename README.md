@@ -1,101 +1,161 @@
-# SyncView Bot + Mini App
+# SyncView
 
-Готовый проект: Telegram-бот создаёт постоянные комнаты в SQLite, Netlify публикует интерфейс, Render обслуживает WebSocket-состояние комнаты.
+SyncView — Telegram-сервис совместного просмотра видео. Проект разделён на четыре части: Telegram Bot, Mini App, FastAPI backend и PostgreSQL. Бот работает отдельным Render Worker и синхронизирует созданные через него комнаты/платежи с API по закрытому `PAYMENT_WEBHOOK_SECRET`.
 
-## Состав для GitHub
+## Состав проекта
 
 ```text
-main.py
-server.py
-requirements.txt
-runtime.txt
-render.yaml
-webapp/index.html
-webapp/app.js
-webapp/player.js
-.gitignore
-README.md
+SyncView/
+├── backend/
+│   ├── app.py             # FastAPI REST API + WebSocket
+│   ├── auth.py            # проверка Telegram initData
+│   └── db.py              # SQLAlchemy-модели PostgreSQL
+├── main.py               # Telegram Bot worker (совместимый существующий бот)
+├── server.py             # поисковые адаптеры YouTube/VK/Rutube и legacy helpers
+├── webapp/
+│   ├── index.html
+│   ├── app.js
+│   ├── dashboard.js
+│   ├── player.js
+│   └── config.js
+├── migrations/           # Alembic migrations
+├── tests/test_backend.py
+├── test_auth_security.py
+├── requirements.txt
+├── render.yaml
+├── netlify.toml
+└── .env.example
 ```
 
-На Netlify публикуется содержимое папки `webapp/`, а не корень репозитория.
+## Реализовано
 
-## Переменная запуска бота
+- FastAPI backend на SQLAlchemy; production database — PostgreSQL через `DATABASE_URL` и psycopg.
+- Alembic migration; таблицы пользователей, комнат, участников, прав, video state, чатов, подписок, платежей, рефералов, администраторов, настроек, приглашений и логов.
+- Telegram Mini App `initData` проверяется на backend по HMAC, `auth_date` и Telegram user ID. Клиентский `initDataUnsafe` не используется как источник авторизации.
+- Mini App с пятью вкладками: Главная, Комнаты, Чат, Профиль, Ещё.
+- Создание комнат, вход по коду/паролю, приглашения по токену, сохранение комнат после выхода, закрытие владельцем и запрет повторного входа.
+- Комнатные сообщения сохраняются в PostgreSQL, REST history + WebSocket broadcast.
+- Отдельная вкладка «Чат» содержит общий чат SyncView с постоянной историей в PostgreSQL и WebSocket-рассылкой между подключёнными пользователями; чаты комнат доступны отдельно в раскрывающемся блоке.
+- Синхронизация видео через общий legacy WebSocket протокол; сервер хранит позицию, Play/Pause, платформу, URL, время обновления и версию.
+- Серверные права владельца и участников: Play/Pause, Seek, Change Video. Владелец сохраняет все полномочия.
+- YouTube/VK/Rutube поиск исходного проекта сохранён. Плеер использует доступные embed/API возможности; управление зависит от ограничений платформы.
+- Профиль Telegram, отображаемое имя, статистика комнат, реферальный код и история платежей.
+- Персональные сезонные темы и глобальная тема главного администратора.
+- Telegram Stars: 7 дней — 15 ⭐, 30 дней — 50 ⭐, навсегда — 65 ⭐; XTR, pre-checkout, successful payment, сверка payload/суммы/пользователя, уникальный Telegram charge ID.
+- Подписки и платежи хранятся в PostgreSQL; уведомления о скором истечении/истечении подписки отправляются фоновым notifier.
+- Реферальные регистрации и первые покупки учитываются. Бонус 3 дня не начисляется, пока механика отдельно не утверждена.
+- Админ API: профили, выдача/отзыв подписок, администраторы, платежи, комнаты, глобальная тема и журнал действий. Главный ID `8642254406` защищён от удаления.
+- Rate limiting HTTP API, проверка членства и прав, хеширование паролей комнат через scrypt, ограничение частоты WebSocket сообщений.
 
-В окружении хостинга бота задайте `BOT_TOKEN`. Не коммитьте токен в публичный GitHub. Бот ожидает его из переменной окружения.
+## Что ещё не завершено
 
-## Render
+- Полный VK OAuth с пользовательскими access token и refresh flow. Текущий VK поиск не равен официальной OAuth-интеграции.
+- Полная проверка embed-плееров YouTube/VK/Rutube в реальном Telegram WebView и на реальных видео/аккаунтах.
+- Отдельный глобальный чат вне комнат. Вкладка «Чат» открывает чаты комнат.
+- Автоматический бонус 3 дня рефереру — намеренно выключен до утверждения.
+- Полный нагрузочный тест большого числа одновременных комнат/участников.
+- Настроенное расписание резервного копирования PostgreSQL и проверенная процедура восстановления.
+- Внешнее развёртывание Render/Netlify и реальная Telegram Stars покупка в этом запуске не выполнялись.
 
-Render Web Service `syncview-bot` запускает `python server.py` согласно `render.yaml`. Health check: `https://syncview-bot.onrender.com/health`. WebSocket URL приложения: `wss://syncview-bot.onrender.com`. Если имя сервиса другое, поменяйте `wsUrl` в `webapp/app.js` на `wss://ИМЯ-СЕРВИСА.onrender.com`.
+## Настройка окружения
+
+Скопируйте `.env.example` в `.env` локально либо задайте значения в Render:
+
+- `BOT_TOKEN` — токен BotFather. Не добавлять в ZIP/Git.
+- `BOT_USERNAME` — username бота без `@`.
+- `ADMIN_ID=8642254406` — главный администратор.
+- `DATABASE_URL` — PostgreSQL connection string для API.
+- `WEBAPP_URL` — опубликованный HTTPS URL Mini App.
+- `SERVER_URL` — публичный URL FastAPI Render service, используемый ботом для синхронизации.
+- `DB_PATH=/var/data/bot.db` — постоянная SQLite база самого Telegram worker (локальные bot-specific данные); основная сервисная база — PostgreSQL.
+- `PAYMENT_WEBHOOK_SECRET` — один и тот же случайный секрет для API и worker; никогда не передавать в Mini App.
+- `CORS_ORIGINS` — точный Netlify origin.
+- `TELEGRAM_AUTH_MAX_AGE` — допустимый возраст initData в секундах.
+
+`webapp/config.js` содержит публичный API URL и username бота. Укажите там фактические адреса своих Render/Telegram сервисов перед публикацией.
+
+## Render (использование уже созданной PostgreSQL и Worker)
+
+Этот комплект настроен так, чтобы **не создавать новую PostgreSQL**. `render.yaml` описывает только API `syncview-api`; база и существующий Worker `syncview-bot` не удаляются и не заменяются.
+
+1. Загрузите папку `SyncView` в GitHub.
+2. В Render создайте Web Service из репозитория (или примените `render.yaml` как Blueprint). Имя API: `syncview-api`; Runtime: Python; Build Command: `pip install -r requirements.txt`; Start Command: `alembic upgrade head && uvicorn backend.app:app --host 0.0.0.0 --port $PORT`; Health Check Path: `/health`. Для бесплатного тарифа сервис может засыпать при простое.
+3. В API → Environment добавьте `DATABASE_URL` со значением **Internal Database URL уже существующей PostgreSQL**. Не вставляйте URL в GitHub, исходники или сообщения. Код автоматически преобразует `postgresql://` в драйвер `postgresql+psycopg://`.
+4. В API → Environment добавьте `BOT_TOKEN`, `CORS_ORIGINS` и `PAYMENT_WEBHOOK_SECRET`. `ADMIN_ID` уже задан как `8642254406`. `CORS_ORIGINS` должен быть точным HTTPS-адресом Netlify.
+5. После создания API скопируйте его публичный URL (например, `https://syncview-api.onrender.com`). Проверьте `/health`.
+6. В существующем Worker `syncview-bot` установите из этого же репозитория: Build Command `pip install -r requirements.txt`, Start Command `python main.py`. В Environment задайте `BOT_TOKEN`, `BOT_USERNAME` (без `@`), `WEBAPP_URL` (Netlify URL), `SERVER_URL` (публичный URL API без завершающего `/`), `PAYMENT_WEBHOOK_SECRET` (тот же самый, что у API), `DB_PATH=/var/data/bot.db`, `ADMIN_ID=8642254406`. Если у Worker уже есть постоянный диск, не удаляйте и не меняйте его.
+7. Убедитесь, что `PAYMENT_WEBHOOK_SECRET` одинаков в API и Worker, но не публикуйте его.
+
+**Не создавайте новую PostgreSQL через Blueprint.** `DATABASE_URL` вносится вручную в API Environment и указывает на существующую базу. Не меняйте её URL и не вставляйте URL в чат.
 
 ## Netlify
 
-Опубликуйте файлы `index.html`, `app.js` и `player.js` из `webapp/` в корень сайта. URL Mini App: `https://lively-sunburst-4b5158.netlify.app/`.
+1. Подключите GitHub-репозиторий.
+2. `netlify.toml` публикует папку `webapp` и включает SPA fallback.
+3. В `webapp/config.js` укажите URL API и username бота.
+4. Опубликуйте Mini App по HTTPS и внесите этот URL в `WEBAPP_URL` и `CORS_ORIGINS`.
+5. В BotFather установите Mini App/Menu Button URL.
 
-В BotFather задайте Menu Button URL на этот Netlify URL. Для открытия комнаты из бота также используется Web App-кнопка.
+## Локальный запуск
 
-## Запуск бота
-
-Установите зависимости из `requirements.txt`, задайте `BOT_TOKEN`, затем выполните:
-
-```sh
-python3 main.py
+```bash
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows: .venv\\Scripts\\activate
+pip install -r requirements.txt
+cp .env.example .env
+alembic upgrade head
+uvicorn backend.app:app --host 0.0.0.0 --port 8000
 ```
 
-Бот создаёт `data/bot.db` автоматически. Старые базы мигрируются: добавляется `rooms.start_time` без удаления данных. Путь к базе можно изменить переменной `DB_PATH`, если на хостинге каталог проекта доступен только для чтения. Username приглашений задаётся `BOT_USERNAME` (по умолчанию `SyncViewBot`), дополнительный запрос `getMe` при создании комнаты не нужен.
+В отдельном терминале запустите Telegram worker:
 
-## Поток использования
-
-1. Пользователь отправляет боту ссылку или открывает Mini App из меню.
-2. Mini App передаёт короткую ссылку через Telegram deep link `room_new_` боту. Для длинной ссылки Mini App копирует её и открывает чат с ботом для обычной отправки. Бот создаёт постоянную комнату и возвращает кнопку входа.
-3. Кнопка «Пригласить» в Mini App копирует Telegram Mini App deep link `?startapp=...` с ключом текущей комнаты. Друг открывает ссылку и сразу попадает в эту же комнату; создателю не нужно выходить или повторно входить.
-4. Клиенты одной комнаты подключаются к Render WebSocket и получают состояние/сообщения. Счётчик участников и список имён в подсказке обновляются при входе/выходе.
-
-Deep-link payload Telegram ограничен длиной. Если URL слишком длинный, используйте отправку видео-ссылки непосредственно боту.
-
-## Inline-режим: комната прямо в чате с другом
-
-В любом чате (личном или группе) напишите `@SyncViewBot https://rutube.ru/video/...` и выберите подсказку «Комната». Бот сразу создаёт комнату и отправляет в чат сообщение с кнопкой «Открыть комнату»: оба участника попадают в одну комнату, play/пауза/перемотка синхронны. Повторный набор той же ссылки переиспользует уже созданную комнату, а не плодит дубли.
-
-Настройка в BotFather: `/setinline` → выбрать бота → включить inline-режим, placeholder например `Ссылка на видео…`. Подключать бота как бизнес-бота (business connection) НЕ нужно — inline-режим работает в любых чатах сам по себе. `/setinlinefeedback` не требуется: комната создаётся в момент inline-запроса.
-
-## Оформление
-
-Экраны бота (главное меню, новая комната, мои комнаты, inline-подсказка, помощь, готовая комната) отправляются фото-баннерами 1100×480 в макете KLONER: чёрный фон, курсивный eyebrow, тире, крупный заголовок, подзаголовок, футер и контурная иконка справа. PNG встроены в `main.py` как base64 (`UI_BANNER_B64`), поэтому хостингу не нужны отдельные файлы и Pillow. После первой отправки кэшируется `file_id` в `data/banner_ids.json`. Перегенерация: `python3 tools/make_banners.py` (нужен Pillow и шрифты DejaVu), затем блок `tools/banners/_block.py` вставляется вместо маркера `__BANNERS_BLOCK__`. Если баннер не отправился, экран автоматически уходит обычным текстом.
-
-## Управление комнатами
-
-Команда `/rooms` и кнопка «Мои комнаты» показывают сохранённые комнаты. Нажатие на комнату открывает её данные, кнопку входа и приглашение. Владелец может удалить комнату после подтверждения. У каждого пользователя хранятся последние 5 созданных комнат: при создании шестой самая старая и записи её участников удаляются автоматически, а новая становится пятой в списке.
-
-## Поддержка ссылок
-
-VK Video, YouTube, Rutube, прямые MP4/M4V/WEBM/MOV URL. Поддерживаются таймкоды `?t=90`, `?t=1m30s`, `?start=90` и форматы времени `1:30`.
-
-## Ограничения воспроизведения
-
-Play, pause и seek управляют плеерами через официальные API: YouTube IFrame API, VK VideoPlayer и Rutube postMessage. Прямые HTML5-видеофайлы управляются нативно. Браузер может заблокировать автозапуск до первого касания; в этом случае участник нажимает Play самостоятельно. VK предупреждает, что блокировщики Firefox/Safari могут мешать виджету.
-
-## Проверка
-
-```sh
-python3 -m unittest -v test_syncview.py
-node --test webapp/player.test.js
-node --check webapp/app.js
-node --check webapp/player.js
+```bash
+python main.py
 ```
 
-Тесты бота используют временную SQLite-базу. Если `websockets` не установлен локально, тесты подставляют модуль-заглушку только для импорта и проверяют relay через имитированные сокеты.
+## Тесты
+
+```bash
+python -m pytest -q tests/test_backend.py test_auth_security.py
+```
+
+Полный набор bot tests находится в `test_syncview.py`; его запуск требует установленного `python-telegram-bot` и доступного окружения. В текущем контейнере этот пакет не установлен, поэтому импорт bot test suite не прошёл.
+
+## Безопасность
+
+- Токены и секреты нельзя помещать в ZIP/Git. В этой версии BOT_TOKEN читается только из переменной окружения. Если токен когда-либо публиковался или попадал в чужой архив, отзовите его через BotFather и задайте новый в Render Environment.
+- Не включайте `.env`, базы данных, токены и секреты в итоговый ZIP.
+- Не включайте реферальный бонус до утверждения условий.
+- Никогда не используйте `initDataUnsafe` или переданный браузером Telegram ID для серверной авторизации.
+
+## Seasonal cartoon interface (December 2026)
+
+The Mini App now has four shared seasonal skins: Winter, Spring, Summer and Autumn. Choose a season from **Ещё → Оформление**. The selection is applied to both the dashboard and the watch-room interface; when signed in, the chosen theme is saved through the user-settings API. The admin global-theme control remains separate and is applied by the backend settings response. Room cards use the illustrated glass-card style, and the room header includes a **🏠 Меню** control to return to the room list.
+
+The seasonal artwork in this build is CSS illustration/gradient styling with emoji decorations; it does not bundle copyrighted background illustrations.
+
+### Animated seasonal room update
+
+- The watch-room screen now has a dedicated seasonal banner with a season icon and live-together indicator.
+- Seasonal ambient particles are generated locally in the Mini App (snowflakes, petals, summer sparkles and autumn leaves); no remote image service is required.
+- The user can disable ambient motion in **Ещё → Оформление**. The preference is stored locally; `prefers-reduced-motion` is respected automatically.
+- Room cards now show readable access code, participant count and translated room status. Closed rooms are visibly disabled and no longer offer an enter action.
+- Room controls, player and chat keep their existing backend/API behavior; this update is presentation and interaction polish, not a claim that third-party player APIs gained new capabilities.
 
 
-## SyncView 2.0 — равные права участников
+### Обновление оформления 14.12.2026
 
-В комнате нет отдельной роли владельца для управления просмотром. Каждый подключившийся участник может:
-- вставить свою ссылку в поле и нажать **«Для всех»** (или Enter);
-- заменить текущее видео для всей комнаты;
-- запускать, ставить на паузу и перематывать общий плеер;
-- писать сообщения в общий чат.
+- Добавлены четыре иллюстрированных сезонных фона: зима, весна, лето и осень (`webapp/assets/season-*.webp`).
+- Фон автоматически меняется вместе с выбранной сезонной темой и применяется на главной странице и в комнате просмотра.
+- Добавлен мягкий круговой эффект «водной ряби» при нажатии на кнопки, вкладки и интерактивные карточки.
+- Сохранены настройки отключения анимации и системная настройка `prefers-reduced-motion`.
 
-Кнопка **«Для всех»** отправляет выбранную ссылку в общий WebSocket-состояние комнаты. Все подключённые участники получают событие смены видео. Если плеер блокирует автозапуск, участнику может потребоваться нажать Play самостоятельно.
 
-### Важно о бесплатном Render
+## Unified rooms and bot navigation update
 
-На бесплатном Render без постоянного хранилища комнаты и сообщения хранятся только в оперативной памяти процесса. После перезапуска/сна сервиса состояние может быть потеряно. Этот выпуск улучшает общий доступ и управление ссылками, но **не обещает сохранность комнат после перезапуска**. Для постоянной истории нужен внешний PostgreSQL или другое постоянное хранилище.
+PostgreSQL is the canonical room store shared by the Mini App and Telegram bot. The bot mirrors newly created rooms through protected server-to-server endpoints; bot room listing and details are read from PostgreSQL, so rooms created in either interface are visible from the other. Room UUIDs are unique primary IDs; short invite codes are separately unique. Membership is persisted in `room_members`, while current online status is based on active WebSocket connections. Repeated joins are idempotent. Private rooms are entered through their invitation link, not the generic room-code endpoint.
+
+The bot main menu includes Mini App launch, create room, room list, video search, watch-with-friend, profile, Stars subscription and help. The seasonal image banner is used only on the main menu; secondary bot screens are text-based. Set `PAYMENT_WEBHOOK_SECRET` to the same long random value in the Render API and bot worker environments.
+
+Latest local verification: `pytest -q tests/test_backend.py test_auth_security.py` — 16 passed. Python compilation and `node --check` for the Mini App scripts passed. The legacy bot test module needs the `python-telegram-bot` dependency installed (`pip install -r requirements.txt`) before it can be collected. Deployment and real Telegram account tests have not been performed.
